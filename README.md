@@ -170,7 +170,11 @@ straight from GitHub, from another computer, or with a USB stick) and lists what
 **On the iMac itself:** plug in a keyboard, press Ctrl+Option+fn+F2, log in as `imac`, and run:
 
 ```bash
-wget -qO- https://github.com/henrygj1223-droid/rescreen/archive/main.tar.gz | tar xz
+wget --output-document=update.tar.gz https://github.com/henrygj1223-droid/rescreen/archive/main.tar.gz
+```
+
+```bash
+tar xzf update.tar.gz
 ```
 
 ```bash

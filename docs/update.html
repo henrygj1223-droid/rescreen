@@ -103,9 +103,14 @@
       (on a PC keyboard: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F2</kbd>). The screen turns black and asks <code>login:</code>.
       Type <code>imac</code>, press <kbd>Enter</kbd>, then type the password and press <kbd>Enter</kbd>. Nothing appears while
       you type the password.</li>
-    <li><strong>Download the newest version.</strong> Type this on one line, exactly:
-<pre class="oneline">wget -qO- https://github.com/henrygj1223-droid/rescreen/archive/main.tar.gz | tar xz</pre>
-      It takes a few seconds and prints nothing when it works.</li>
+    <li><strong>Download the newest version.</strong> This is one command: type it on one line, with a space before
+      <code>https</code>.
+<pre>wget --output-document=update.tar.gz <span style="white-space:nowrap">https://github.com/henrygj1223-droid/rescreen/archive/main.tar.gz</span></pre>
+      It shows its progress and ends with <code>'update.tar.gz' saved</code>. If it says <em>404</em> or <em>unable to
+      resolve</em>, check for a typo, and that the iMac is online.</li>
+    <li><strong>Unpack it:</strong>
+<pre>tar xzf update.tar.gz</pre>
+      It prints nothing when it works.</li>
     <li><strong>Run the update:</strong>
 <pre>sudo bash rescreen-main/install.sh</pre>
       Type the password again if it asks. Then see <a href="#watch">What you'll see</a> below.</li>
