@@ -49,8 +49,11 @@ needs a USB-C Ethernet adapter). After 10–20 seconds the standby screen shows 
 ## 1. Get the ISO
 
 Download `rescreen-installer-debian-13.8.0-amd64.iso` and its `.sha256` file from the
-[Releases page](https://github.com/henrygj1223-droid/rescreen/releases/latest), or build it yourself (see [Building the ISO](#building-the-iso)). The ISO is not
+[v1.0 release](https://github.com/henrygj1223-droid/rescreen/releases/tag/v1.0), or build it yourself (see [Building the ISO](#building-the-iso)). The ISO is not
 stored in the repository itself.
+
+That ISO installs ReScreen 2.0. After installing, update it once by hand (see
+[Updating an existing install](#updating-an-existing-install)); from then on it updates itself.
 
 To check the download, put both files in one folder and run, in that folder:
 
@@ -164,7 +167,25 @@ folder over, run `sudo bash ./install.sh`, and restart.
 
 ## Updating an existing install
 
-The [update guide](docs/ReScreen-Update-Guide.pdf) walks through it step by step (on the iMac
+**Automatic updates (2.1 and later).** Once a day, around 4 in the morning, the iMac asks GitHub for
+the newest [release](https://github.com/henrygj1223-droid/rescreen/releases). If it's newer than what's
+installed, the iMac waits until nothing is showing (no AirPlay, Moonlight or DVD), installs it, and
+restarts the screen. The standby screen says so while it happens. Only releases are installed, never
+unfinished work on the main branch. Settings → *Automatic updates* turns it off, and Settings →
+*ReScreen version* shows the version. By hand, on the iMac:
+
+```bash
+sudo python3 /usr/local/lib/rescreen/update.py --check
+```
+
+```bash
+sudo python3 /usr/local/lib/rescreen/update.py --now
+```
+
+`--check` only says whether there's an update; `--now` installs it straight away. What happened is in
+`/var/log/rescreen-update.log`.
+
+**By hand.** Needed once to get from 2.0 (or the ISO) to 2.1. The [update guide](docs/ReScreen-Update-Guide.pdf) walks through it step by step (on the iMac
 straight from GitHub, from another computer, or with a USB stick) and lists what to try afterwards.
 
 **On the iMac itself:** plug in a keyboard, press Ctrl+Option+fn+F2, log in as `imac`, and run:
@@ -201,6 +222,20 @@ without it; press Enter through it or choose *Skip setup*.
 
 Installer options: `sudo ./install.sh --help`. `--no-dvdcss` skips libdvdcss (see [DVDs](#dvds)).
 
+### Publishing an update
+
+1. Make the change, run `python3 -m unittest discover tests`, and add a line to [CHANGELOG.md](CHANGELOG.md).
+2. Put the new version number in `files/VERSION` (for example `2.2`).
+3. Commit and push.
+4. Make a release whose tag is that number with a `v` in front:
+
+```bash
+gh release create v2.2 --title "ReScreen 2.2" --notes "What changed"
+```
+
+The iMac installs it within a day, the next time nothing is showing. Pushing to `main` without a
+release changes nothing on the iMac.
+
 ## Using it
 
 Everything is in the [user guide](docs/ReScreen-User-Guide.pdf). In short:
@@ -229,7 +264,7 @@ fork) does this on Windows, BetterDisplay on a Mac.
 
 | Key | Apple Remote | Does |
 |---|---|---|
-| S | MENU | Settings: name, Wi-Fi, AirPlay code, picture, screen sleep, clock, Moonlight, DVDs |
+| S | MENU | Settings: name, Wi-Fi, AirPlay code, picture, screen sleep, clock, Moonlight, DVDs, updates |
 | 1–9 | | Show that Moonlight computer, or pair with it the first time |
 | M | | The full Moonlight app, to add a computer by its address |
 | D | ▶❚❚ | Play the DVD in the drive |
@@ -289,33 +324,25 @@ play.
   freezes in macOS too.
 - **Logs:** `/home/rescreen/.local/state/rescreen/`: `home.log` (the screen), `uxplay.log`,
   `moonlight.log`, `dvd.log`. ReScreen's setup, and every update since: `/var/log/rescreen-install.log`.
+  Automatic updates: `/var/log/rescreen-update.log`.
 
 ## Status
 
-**Run on a real 2011 iMac (the previous version):** installing next to macOS, the boot menu, the
-standby screen, and AirPlay from an iPad.
+ReScreen runs on a 21.5-inch 2011 iMac (iMac12,1), next to macOS High Sierra. What changed in each
+version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md). If something
+doesn't work, the logs above say what happened.
 
-**Tested on a normal Linux PC:**
-- `python3 -m unittest discover tests`: 52 tests. They cover the parsers, the settings file, the
-  pages and their keys, the drive and disc checks, the DVD player's keys, and the whole screen program
-  running in demo mode against a stand-in for Tk, with keys pressed as someone at the iMac would.
+Every change is also checked on a normal Linux PC:
+- `python3 -m unittest discover tests`: 68 tests. They cover the parsers, the settings file, the
+  pages and their keys, the drive and disc checks, the DVD player's keys, how the AirPlay window is
+  made to fill the screen, the updater, and the whole screen program running in demo mode against a
+  stand-in for Tk, with keys pressed as someone at the iMac would.
 - `tools/preview.py` draws the real drawing code to an image; the pictures in `docs/images` come from it.
 - In a UEFI virtual machine, the ISO boots, starts the installer, asks only the expected questions,
   and pre-selects the free space, leaving the EFI and macOS partitions alone.
 
-**New in this version and not yet tried on the iMac:**
-- The new look (Tk drawing Pillow images with transparency) and how fast it draws on the iMac.
-- DVD playback and DVD menus through VLC, and building libdvdcss during installation.
-- The Apple Remote's buttons (`hid_appleir`).
-- Choosing a Wi-Fi network on screen (NetworkManager with a polkit rule).
-- The AirPlay window hiding itself when a device disconnects, and the iPad picture filling the screen.
-- The pointer hiding itself (`unclutter-xfixes`).
-
-Expect small fixes after the first install. The logs above say what happened.
-
-Experimental: networking over a Thunderbolt cable. The `thunderbolt_net` module is loaded, and a
-Thunderbolt link would show up like a direct Ethernet cable. Whether the 2011 iMac's Thunderbolt chip
-supports this under Linux is unknown.
+Thunderbolt: the `thunderbolt_net` module is loaded, so a Thunderbolt cable to another computer can
+act like a direct Ethernet cable, where the hardware allows it.
 
 ## Building the ISO
 
@@ -364,6 +391,9 @@ The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-U
 | `files/rescreen.conf` | Settings template; becomes `/etc/rescreen.conf` |
 | `files/grub-macos` | Boot menu entry for macOS High Sierra |
 | `files/firstboot.sh`, `files/rescreen-firstboot.service` | First start-up: network setup, and a Moonlight retry if its download failed |
+| `files/update.py`, `files/rescreen-update.service`, `files/rescreen-update.timer` | Automatic updates from GitHub releases, once a day |
+| `files/VERSION` | This version's number; the iMac shows it in Settings |
+| `CHANGELOG.md` | What changed in each version |
 | `tools/preview.py` | Draws any screen to an SVG image on any computer |
 | `tools/screenshots.py` | Makes the pictures in `docs/images` |
 | `tests/` | Tests that don't need an iMac: `python3 -m unittest discover tests` |

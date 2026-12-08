@@ -29,6 +29,7 @@ fi
 
 # Every window full screen, no title bars. The newest window (an AirPlay or
 # Moonlight picture) sits on top of the standby screen and disappears with it.
-matchbox-window-manager -use_titlebar no -use_cursor yes &
+# Its complaints go to the log too.
+matchbox-window-manager -use_titlebar no -use_cursor yes 2>>"$LOG" &
 
 exec python3 /usr/local/lib/rescreen/home.py >>"$LOG" 2>&1

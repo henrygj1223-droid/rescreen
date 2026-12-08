@@ -90,6 +90,8 @@ td:first-child { font-weight: 600; }
 table.plain td:first-child { font-weight: normal; }
 table.compact { font-size: 9.5pt; }
 table.compact td { padding: 4pt 8pt 4pt 0; line-height: 1.42; }
+table.tight { font-size: 9.2pt; }
+table.tight td { padding: 3pt 8pt 3pt 0; line-height: 1.33; }
 .sect td { background: var(--soft); font-weight: 700; color: var(--muted); font-size: 8.8pt; letter-spacing: 0.04em; padding: 4pt 6pt; }
 
 /* Three ways cards */

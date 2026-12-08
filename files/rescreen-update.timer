@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for a ReScreen update once a day
+
+[Timer]
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=1h
+# If the iMac was off at that time, look soon after it's turned on.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

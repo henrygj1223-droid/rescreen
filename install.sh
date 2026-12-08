@@ -211,6 +211,11 @@ install -m 0755 "$FILES/dvdplayer.py" "$LIB/dvdplayer.py"
 install -m 0755 "$FILES/session.sh" "$LIB/session.sh"
 install -m 0755 "$FILES/firstboot.sh" "$LIB/firstboot.sh"
 install -m 0644 "$FILES/rescreen-firstboot.service" /etc/systemd/system/rescreen-firstboot.service
+# Automatic updates: once a day, install the newest ReScreen release from GitHub.
+install -m 0755 "$FILES/update.py" "$LIB/update.py"
+install -m 0644 "$FILES/rescreen-update.service" /etc/systemd/system/rescreen-update.service
+install -m 0644 "$FILES/rescreen-update.timer" /etc/systemd/system/rescreen-update.timer
+[ -f "$FILES/VERSION" ] && install -m 0644 "$FILES/VERSION" "$LIB/version"
 install -m 0644 -o "$KIOSK_USER" -g "$KIOSK_USER" "$FILES/bash_profile" "$KIOSK_HOME/.bash_profile"
 
 # Is there a macOS install to offer in the Power menu ("Restart into macOS")?
@@ -327,11 +332,12 @@ iface lo inet loopback
 EOF
 fi
 
-# The iMac's infrared receiver, for the Apple Remote; and (experimental,
-# untested on 2011 iMacs) networking over a Thunderbolt cable.
+# The iMac's infrared receiver, for the Apple Remote; and networking over a
+# Thunderbolt cable, where the hardware allows it.
 printf '%s\n' hid_appleir thunderbolt_net > /etc/modules-load.d/rescreen.conf
 
-systemctl enable avahi-daemon rescreen-firstboot.service >/dev/null
+systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer >/dev/null
+[ "$IN_INSTALLER" = 1 ] || systemctl start rescreen-update.timer >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------
 say "Setting up the boot menu"
@@ -361,6 +367,7 @@ grub-set-default 0
 say "All set"
 cat <<EOF
 
+  Version:        $(cat "$LIB/version" 2>/dev/null || echo unknown)
   AirPlay name:   $(sed -n 's/^name *= *//p' "$CONF" | head -n1)
   macOS:          $MACOS_MODE (Power menu: Restart into macOS)
   Settings:       $CONF

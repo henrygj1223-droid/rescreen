@@ -153,6 +153,67 @@ class AirPlayWindow(unittest.TestCase):
         self.assertIsNone(home.parse_geometry("X=1\nY=2\n"))
         self.assertIsNone(home.parse_geometry(""))
 
+    def test_parse_wmctrl_list(self):
+        out = ("0x01000003  0 imac-display ReScreen\n"
+               "0x02200001  0 imac-display iMac Display\n"
+               "0x02400002 -1 imac-display\n"
+               "junk line\n")
+        self.assertEqual(home.parse_wmctrl_list(out),
+                         [(0x01000003, "ReScreen"), (0x02200001, "iMac Display"), (0x02400002, "")])
+        self.assertEqual(home.parse_wmctrl_list(""), [])
+
+    def test_fill_asks_the_window_manager_first_then_takes_over(self):
+        cmds, take = home.fill_commands(77, 1920, 1080, attempt=1, taken=False)
+        self.assertFalse(take)
+        self.assertEqual(cmds[0], ["wmctrl", "-i", "-r", "77", "-b", "add,fullscreen"])
+        self.assertEqual(cmds[-1][:5], ["xdotool", "windowmove", "77", "0", "0"])
+        self.assertIn("1920", cmds[-1])
+        cmds, take = home.fill_commands(77, 1920, 1080, attempt=home.FILL_POLITE_TRIES, taken=False,
+                                        have_wmctrl=False)
+        self.assertFalse(take)
+        self.assertEqual(len(cmds), 1)
+        cmds, take = home.fill_commands(77, 1920, 1080, attempt=home.FILL_POLITE_TRIES + 1, taken=False)
+        self.assertTrue(take)
+        self.assertEqual(cmds[1], ["xdotool", "set_window", "--overrideredirect", "1", "77"])
+        self.assertEqual(cmds[0][:2], ["xdotool", "windowunmap"])
+        self.assertEqual(cmds[2][:2], ["xdotool", "windowmap"])
+        self.assertEqual(cmds[3][1], "windowmove")
+        cmds, take = home.fill_commands(77, 1920, 1080, attempt=9, taken=True)
+        self.assertFalse(take)
+        self.assertEqual([c[1] for c in cmds], ["windowmove"])
+
+    def test_fill_screen_takes_over_a_window_the_manager_keeps_small(self):
+        """App.fill_screen against a pretend X server whose window manager ignores
+        every move and resize, until the window is taken over."""
+        state = {"geo": (555, 0, 810, 1080), "override": False}
+        ran = []
+
+        def fake_sh(cmd, timeout=5):
+            ran.append(cmd)
+            if cmd[:2] == ["xdotool", "getwindowgeometry"]:
+                x, y, w, h = state["geo"]
+                return 0, f"WINDOW=77\nX={x}\nY={y}\nWIDTH={w}\nHEIGHT={h}\nSCREEN=0\n"
+            if cmd[:2] == ["xdotool", "set_window"]:
+                state["override"] = True
+            if cmd[:2] == ["xdotool", "windowmove"] and state["override"]:
+                state["geo"] = (0, 0, 1920, 1080)
+            return 0, ""
+
+        app = SimpleNamespace(W=1920, H=1080, fill_tries={}, taken_over=set())
+        app.window_geometry = lambda win: home.App.window_geometry(app, win)
+        app.log_windows = lambda why: ran.append(["log", why])
+        old = home.sh
+        home.sh = fake_sh
+        try:
+            for _ in range(home.FILL_POLITE_TRIES + 3):
+                home.App.fill_screen(app, 77)
+        finally:
+            home.sh = old
+        self.assertEqual(state["geo"], (0, 0, 1920, 1080))
+        self.assertIn(77, app.taken_over)
+        self.assertEqual(sum(1 for c in ran if c[:2] == ["xdotool", "set_window"]), 1)
+        self.assertTrue(any(c[0] == "log" for c in ran))
+
 
 class Keys(unittest.TestCase):
     def test_standby(self):
@@ -276,6 +337,23 @@ class Settings(unittest.TestCase):
         self.assertNotIn("dvd_auto", items)
         self.assertNotIn("auto_connect", items)
 
+    def test_updates_and_version(self):
+        items = dict(home.settings_items(cfg_with(self.CONF), ssid="Home", has_dvd=True, version="2.1"))
+        self.assertEqual(items["updates"].value, "On")
+        self.assertEqual(items["version"].value, "2.1")
+        self.assertEqual(home.cycle_setting(cfg_with(self.CONF), "updates", 1), ("updates", "automatic", "no"))
+        self.assertIn("updates", home.CYCLING)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(home.read_version(Path(d)), "unknown")
+            (Path(d) / "VERSION").write_text("v2.1\n")
+            self.assertEqual(home.read_version(Path(d)), "2.1")
+            (Path(d) / "version").write_text("2.2\n")              # the installed copy wins
+            self.assertEqual(home.read_version(Path(d)), "2.2")
+            status = Path(d) / "status"
+            self.assertEqual(home.update_status(status), "")
+            status.write_text("Updating ReScreen to 2.2\n  in the background\n")
+            self.assertEqual(home.update_status(status), "Updating ReScreen to 2.2 in the background")
+
     def test_cycle(self):
         cfg = cfg_with(self.CONF)
         self.assertEqual(home.cycle_setting(cfg, "pin", 1, random.Random(1))[:2], ("airplay", "pin"))
@@ -299,6 +377,7 @@ class FakeApp:
         self.demo = True
         self.scanner = SimpleNamespace(ssid="Home")
         self.links = home.demo_links()
+        self.version = "2.1"
         self.pages, self.calls = [], []
 
     def open(self, page):

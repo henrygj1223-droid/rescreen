@@ -1,0 +1,13 @@
+[Unit]
+Description=ReScreen automatic update
+Documentation=https://github.com/henrygj1223-droid/rescreen
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/rescreen/update.py
+# It waits (for hours, if need be) until nothing is showing before it installs.
+TimeoutStartSec=18h
+Nice=10
+IOSchedulingClass=idle

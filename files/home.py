@@ -43,6 +43,8 @@ CONF_PATH = Path(os.environ.get("RESCREEN_CONF", "/etc/rescreen.conf"))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rescreen"
 SETUP_DONE = STATE_DIR / "setup-done"
 LIB_DIR = Path(__file__).resolve().parent
+# Written by the automatic updater (update.py) while it works, shown on the standby screen.
+UPDATE_STATUS = Path("/run/rescreen-update")
 MOONLIGHT_APP_ID = "com.moonlight_stream.Moonlight"
 MOONLIGHT = shlex.split(os.environ.get("RESCREEN_MOONLIGHT", f"flatpak run {MOONLIGHT_APP_ID}"))
 DEMO = os.environ.get("RESCREEN_DEMO") == "1"
@@ -90,7 +92,27 @@ DEFAULTS = {
                   "bitrate_kbps": "", "audio_on_imac": "yes", "extra_args": ""},
     "dvd": {"enabled": "yes", "auto_play": "yes"},
     "macos": {"mode": "none"},
+    "updates": {"automatic": "yes", "repository": "henrygj1223-droid/rescreen"},
 }
+
+
+def read_version(lib: Path = LIB_DIR) -> str:
+    """ReScreen's version: the installed copy's version file, or VERSION next to the source."""
+    for f in (lib / "version", lib / "VERSION"):
+        try:
+            text = f.read_text(encoding="utf-8").strip().lstrip("vV")
+        except OSError:
+            continue
+        if text:
+            return text
+    return "unknown"
+
+
+def update_status(path: Path = UPDATE_STATUS) -> str:
+    try:
+        return " ".join(path.read_text(encoding="utf-8").split())[:120]
+    except OSError:
+        return ""
 
 
 def log(msg: str) -> None:
@@ -345,6 +367,48 @@ def parse_geometry(out: str) -> tuple[int, int, int, int] | None:
         return int(vals["X"]), int(vals["Y"]), int(vals["WIDTH"]), int(vals["HEIGHT"])
     except (KeyError, ValueError):
         return None
+
+
+def parse_wmctrl_list(out: str) -> list[tuple[int, str]]:
+    """Parse `wmctrl -l` (the window manager's list of windows) into (window id, title)."""
+    wins = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) >= 3 and parts[0].startswith("0x"):
+            try:
+                wins.append((int(parts[0], 16), parts[3] if len(parts) > 3 else ""))
+            except ValueError:
+                pass
+    return wins
+
+
+# How many times (about 0.4 s apart) to ask the window manager to make the AirPlay
+# picture full screen before ReScreen takes the window over and places it itself.
+FILL_POLITE_TRIES = 3
+
+
+def fill_commands(win: int, width: int, height: int, attempt: int, taken: bool,
+                  have_wmctrl: bool = True) -> tuple[list[list[str]], bool]:
+    """The commands that make UxPlay's picture window cover the screen, and whether
+    they take the window over.
+
+    First ask the window manager: full-screen state, then move and size. Some window
+    managers keep a picture window at the picture's own size anyway (an iPhone or an
+    upright iPad then shows in a small window beside the standby screen). If it still
+    isn't full screen after a few tries, take the window away from the window manager
+    (override-redirect: it's no longer managed) and place it ourselves. The picture keeps
+    its shape, centred, with black bars."""
+    w = str(win)
+    place = ["xdotool", "windowmove", w, "0", "0", "windowsize", w, str(width), str(height), "windowraise", w]
+    if taken:
+        return [place], False                   # keep it full, e.g. after the device turns sideways
+    if attempt <= FILL_POLITE_TRIES:
+        cmds = [["wmctrl", "-i", "-r", w, "-b", "add,fullscreen"]] if have_wmctrl else []
+        return cmds + [place], False
+    return [["xdotool", "windowunmap", "--sync", w],
+            ["xdotool", "set_window", "--overrideredirect", "1", w],
+            ["xdotool", "windowmap", "--sync", w],
+            place], True
 
 
 def moonlight_stream_cmd(cfg: configparser.ConfigParser, host: Host, width: int, height: int) -> list[str]:
@@ -632,7 +696,8 @@ def on_off(v: bool) -> str:
     return "On" if v else "Off"
 
 
-def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool) -> list[tuple[str, Row]]:
+def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
+                   version: str = "") -> list[tuple[str, Row]]:
     """The rows of the settings page, as (id, Row)."""
     d, a, m = cfg["display"], cfg["airplay"], cfg["moonlight"]
     pin = a.get("pin", "").strip()
@@ -654,11 +719,13 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool) 
                                      else "The computer"))]
     if has_dvd:
         items.append(("dvd_auto", Row("Play DVDs when inserted", on_off(cfg["dvd"].getboolean("auto_play")))))
-    items += [("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
+    items += [("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
+              ("version", Row("ReScreen version", version)),
+              ("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
     return items
 
 
-CYCLING = {"pin", "latency", "sleep", "clock", "auto_connect", "moon_sound", "dvd_auto"}
+CYCLING = {"pin", "latency", "sleep", "clock", "auto_connect", "moon_sound", "dvd_auto", "updates"}
 
 
 def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
@@ -687,6 +754,8 @@ def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
         return yn("moonlight", "audio_on_imac")
     if item == "dvd_auto":
         return yn("dvd", "auto_play")
+    if item == "updates":
+        return yn("updates", "automatic")
     return None
 
 
@@ -1679,7 +1748,7 @@ class SettingsPage(Page):
         self.sel = 0
 
     def items(self, app: App) -> list[tuple[str, Row]]:
-        return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled())
+        return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled(), version=app.version)
 
     def panel(self, app: App) -> Panel:
         items = self.items(app)
@@ -1835,7 +1904,11 @@ class App:
         self.airplay_window = 0                    # X window of UxPlay's picture, while one shows
         self.airplay_lost = 0.0                    # when the AirPlay connection went away
         self.xdotool_ok = shutil.which("xdotool") is not None
-        self.resized: set[int] = set()
+        self.version = read_version()
+        self.airplay_since = 0.0                   # when the current AirPlay connection started
+        self.airplay_noted = False                 # the window list was logged for this connection
+        self.fill_tries: dict[int, int] = {}       # AirPlay windows not yet full screen: tries so far
+        self.taken_over: set[int] = set()          # AirPlay windows ReScreen places itself
         self.pages: list[Page] = []
         self.jobs: list[tuple[threading.Thread, list, Callable]] = []
         self.toast, self.toast_level, self.toast_until = "", None, 0.0
@@ -1852,6 +1925,9 @@ class App:
         signal.signal(signal.SIGINT, lambda *_: root.after(0, self.quit))
         root.after(200, self.tick)
         root.after(500, root.focus_force)
+        log(f"ReScreen {self.version} started")
+        if not demo:
+            root.after(3000, self.note_window_manager)
 
     # -- main loop ---------------------------------------------------------
 
@@ -1924,9 +2000,17 @@ class App:
         if not busy and not self.blanked and self.root.focus_get() is None:
             self.root.focus_force()
 
+        # The automatic updater says what it's doing
+        note = "" if self.demo else update_status()
+        if note and not (self.toast and self.toast != note and now <= self.toast_until):
+            self.flash(note, 3)
         if self.toast and now > self.toast_until:
             self.toast, self.toast_level = "", None
         self.redraw()
+
+    def note_window_manager(self) -> None:
+        rc, out = sh(["wmctrl", "-m"])
+        log("Window manager: " + (" / ".join(out.splitlines()[:2]) if rc == 0 else "none answering"))
 
     def view(self) -> View:
         if self.airplay_on:
@@ -1981,13 +2065,22 @@ class App:
     def watch_airplay(self, now: float) -> None:
         """Make the AirPlay picture fill the screen while a device is connected,
         and close it as soon as the device disconnects."""
-        self.airplay_live = airplay_connected()
-        win = self.find_airplay_window() if (self.airplay_live or self.airplay_window) else 0
-        if self.airplay_live:
+        live = airplay_connected()
+        if live and not self.airplay_live:
+            self.airplay_since, self.airplay_noted = now, False
+            log("An AirPlay device connected")
+        self.airplay_live = live
+        win = self.find_airplay_window(now) if (live or self.airplay_window) else 0
+        if live:
             self.airplay_lost = 0.0
+            if win and win != self.airplay_window:
+                log(f"AirPlay picture window: {win:#x}")
             self.airplay_window = win
             if win:
                 self.fill_screen(win)
+            elif not self.airplay_noted and now - self.airplay_since > 4:
+                self.airplay_noted = True
+                self.log_windows("No AirPlay picture window found yet (normal while only sound is playing)")
             return
         if not win:
             self.airplay_window, self.airplay_lost = 0, 0.0
@@ -2000,33 +2093,81 @@ class App:
             self.restart_uxplay("the device disconnected and its picture was still up")
             self.uxplay.start(uxplay_cmd(self.cfg, self.W, self.H))
             self.airplay_window, self.airplay_lost = 0, 0.0
+            self.fill_tries.clear()
+            self.taken_over.clear()
             self.root.focus_force()
 
-    def find_airplay_window(self) -> int:
+    def own_windows(self) -> set[int]:
+        own = {self.root.winfo_id()}
+        try:
+            own.add(int(self.root.wm_frame(), 16))
+        except (ValueError, TypeError):
+            pass
+        return own
+
+    def find_airplay_window(self, now: float = 0.0) -> int:
+        """UxPlay's picture window: by its title (the AirPlay name), or else, after a
+        couple of seconds, the newest window the window manager knows about that
+        isn't ReScreen's own (nothing else opens windows while AirPlay is showing)."""
         if not self.xdotool_ok:
             return 0
+        own = self.own_windows()
         rc, out = sh(["xdotool", "search", "--onlyvisible", "--name",
                       airplay_window_pattern(self.cfg["display"]["name"])])
-        own = {self.root.winfo_id(), int(self.root.wm_frame(), 16)}
-        found = [int(w) for w in out.split() if w.isdigit() and int(w) not in own]
-        return found[-1] if rc == 0 and found else 0
+        found = [int(w) for w in out.split() if w.isdigit() and int(w) not in own] if rc == 0 else []
+        if found:
+            return found[-1]
+        if (self.airplay_live and now - self.airplay_since > 2 and not self.session_alive()
+                and shutil.which("wmctrl")):
+            rc, out = sh(["wmctrl", "-l"])
+            others = [w for w, _ in parse_wmctrl_list(out) if w not in own] if rc == 0 else []
+            if others:
+                if others[-1] not in self.fill_tries and others[-1] not in self.taken_over:
+                    log(f"Found the AirPlay picture by elimination: window {others[-1]:#x}")
+                return others[-1]
+        return 0
+
+    def window_geometry(self, win: int) -> tuple[int, int, int, int] | None:
+        rc, out = sh(["xdotool", "getwindowgeometry", "--shell", str(win)])
+        return parse_geometry(out) if rc == 0 else None
 
     def fill_screen(self, win: int) -> None:
         """UxPlay asks the window manager for full screen, but if that doesn't take,
-        its window stays the size of the picture (an iPad held upright fills less
-        than half the screen). Make it cover the screen; the picture keeps its shape,
-        centred, with black bars at the sides or top and bottom."""
-        rc, out = sh(["xdotool", "getwindowgeometry", "--shell", str(win)])
-        geo = parse_geometry(out) if rc == 0 else None
+        its window stays the size of the picture. Make it cover the screen (see
+        fill_commands); the picture keeps its shape, centred, with black bars."""
+        geo = self.window_geometry(win)
         if geo is None or geo == (0, 0, self.W, self.H):
             return
-        if win not in self.resized:
-            self.resized.add(win)
+        tries = self.fill_tries.get(win, 0) + 1
+        self.fill_tries[win] = tries
+        if tries == 1:
             log(f"AirPlay picture window is {geo[2]}x{geo[3]} at {geo[0]},{geo[1]}: making it full screen")
-        if shutil.which("wmctrl"):
-            sh(["wmctrl", "-i", "-r", str(win), "-b", "add,fullscreen"])
-        sh(["xdotool", "windowmove", str(win), "0", "0", "windowsize", str(win), str(self.W), str(self.H),
-            "windowraise", str(win)])
+        cmds, take = fill_commands(win, self.W, self.H, tries, win in self.taken_over,
+                                   have_wmctrl=shutil.which("wmctrl") is not None)
+        if take:
+            self.log_windows(f"The window manager kept the AirPlay picture at {geo[2]}x{geo[3]}: "
+                             "taking the window over")
+            self.taken_over.add(win)
+        for cmd in cmds:
+            rc, _ = sh(cmd, timeout=3)
+            if rc != 0:
+                log(f"  {' '.join(cmd[:2])} failed ({rc})")
+        if take:
+            log(f"  AirPlay picture window is now {self.window_geometry(win)}")
+
+    def log_windows(self, why: str) -> None:
+        """Write what the window manager and X know about the windows on screen to the
+        log, once per connection, so a picture that won't fill the screen can be explained."""
+        log(why)
+        rc, out = sh(["wmctrl", "-m"])
+        log("  window manager: " + (" / ".join(out.split("\n")[:2]).strip() if rc == 0 else "none answering"))
+        rc, out = sh(["wmctrl", "-l", "-G"])
+        for line in out.splitlines()[:12] if rc == 0 else []:
+            log("  managed: " + line)
+        rc, out = sh(["xdotool", "search", "--onlyvisible", "--name", "."])
+        for w in out.split()[:12] if rc == 0 else []:
+            name = sh(["xdotool", "getwindowname", w])[1].strip()
+            log(f"  visible: {int(w):#x} {name!r} {self.window_geometry(int(w))}")
 
     # -- DVDs ----------------------------------------------------------------
 
