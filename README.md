@@ -49,11 +49,11 @@ needs a USB-C Ethernet adapter). After 10–20 seconds the standby screen shows 
 ## 1. Get the ISO
 
 Download `rescreen-installer-debian-13.8.0-amd64.iso` and its `.sha256` file from the
-[v1.0 release](https://github.com/henrygj1223-droid/rescreen/releases/tag/v1.0), or build it yourself (see [Building the ISO](#building-the-iso)). The ISO is not
+[ReScreen 2.1 release](https://github.com/henrygj1223-droid/rescreen/releases/tag/v2.1), or build it yourself (see [Building the ISO](#building-the-iso)). The ISO is not
 stored in the repository itself.
 
-That ISO installs ReScreen 2.0. After installing, update it once by hand (see
-[Updating an existing install](#updating-an-existing-install)); from then on it updates itself.
+That ISO installs ReScreen 2.1. From then on the iMac installs newer versions by itself (see
+[Updating an existing install](#updating-an-existing-install)).
 
 To check the download, put both files in one folder and run, in that folder:
 
@@ -185,7 +185,7 @@ sudo python3 /usr/local/lib/rescreen/update.py --now
 `--check` only says whether there's an update; `--now` installs it straight away. What happened is in
 `/var/log/rescreen-update.log`.
 
-**By hand.** Needed once to get from 2.0 (or the ISO) to 2.1. The [update guide](docs/ReScreen-Update-Guide.pdf) walks through it step by step (on the iMac
+**By hand.** Needed once to get from 2.0 to 2.1. The [update guide](docs/ReScreen-Update-Guide.pdf) walks through it step by step (on the iMac
 straight from GitHub, from another computer, or with a USB stick) and lists what to try afterwards.
 
 **On the iMac itself:** plug in a keyboard, press Ctrl+Option+fn+F2, log in as `imac`, and run:

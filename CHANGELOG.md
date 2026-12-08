@@ -17,7 +17,8 @@ release. If there is one, it waits until nothing is showing, installs it, and re
 The standby screen says so while it happens. Settings → *Automatic updates* turns it off, and
 Settings → *ReScreen version* shows the version. The log is `/var/log/rescreen-update.log`.
 
-Also: the window manager's messages now go to `home.log`.
+Also: the window manager's messages now go to `home.log`, and the installer ISO is rebuilt, so a
+new install starts on 2.1.
 
 ## 2.0 (7 December 2026, GitHub release v1.0)
 
