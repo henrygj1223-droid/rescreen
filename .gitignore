@@ -1,0 +1,14 @@
+# Built installer images: attach them to a GitHub release instead.
+dist/
+*.iso
+*.img
+*.sha256
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors and systems
+.DS_Store
+*~
+*.swp

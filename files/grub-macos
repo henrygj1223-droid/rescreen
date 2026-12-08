@@ -1,0 +1,10 @@
+#!/bin/sh
+# ReScreen: boot menu entry for macOS (installed as /etc/grub.d/40_rescreen_macos).
+# It finds the macOS system disk (HFS+) and starts Apple's own boot loader.
+exec tail -n +5 "$0"
+menuentry "macOS High Sierra" --id rescreen-macos {
+	insmod part_gpt
+	insmod hfsplus
+	search --no-floppy --set=root --file /System/Library/Kernels/kernel
+	chainloader /System/Library/CoreServices/boot.efi
+}

@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Updating ReScreen</title>
+<!-- Printed to docs/ReScreen-Update-Guide.pdf with a Chromium-family browser:
+     chromium --headless --no-pdf-header-footer --print-to-pdf=docs/ReScreen-Update-Guide.pdf docs/update.html -->
+<link rel="stylesheet" href="style.css">
+<style>
+  @page { @bottom-left { content: "Updating ReScreen"; font: 8.5pt Inter, sans-serif; color: #8b949e; } }
+  @page :first {
+    margin: 0.75in 0.8in 0.8in;
+    @bottom-left { content: "Updating ReScreen"; font: 8.5pt Inter, sans-serif; color: #8b949e; }
+    @bottom-right { content: counter(page); font: 8.5pt Inter, sans-serif; color: #8b949e; }
+  }
+  .band { border-radius: 14px; color: #f5f5f7; padding: 22pt 24pt 20pt; margin-bottom: 20pt;
+    background: radial-gradient(120% 120% at 0% 0%, #1d3a8f 0%, rgba(29,58,143,0) 60%),
+                radial-gradient(90% 120% at 100% 0%, #4b2482 0%, rgba(75,36,130,0) 65%), var(--night); }
+  .band .eyebrow { font-size: 9pt; letter-spacing: 0.14em; text-transform: uppercase; color: #7cb8ff; font-weight: 600; }
+  .band h1 { font-size: 30pt; line-height: 1.1; margin: 6pt 0 6pt; font-weight: 700; letter-spacing: -0.02em; }
+  .band p { color: #d5dae4; margin: 0; max-width: 6in; }
+  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; margin-top: 14pt; }
+  .facts div { background: rgba(255,255,255,.08); border-radius: 8px; padding: 7pt 10pt; font-size: 9.5pt; color: #d5dae4; line-height: 1.35; }
+  .facts b { display: block; color: #fff; font-size: 11pt; font-weight: 600; }
+  ul.check { list-style: none; padding: 0; }
+  ul.check li { position: relative; padding-left: 22pt; margin-bottom: 6pt; }
+  ul.check li::before { content: ""; position: absolute; left: 0; top: 2pt; width: 11pt; height: 11pt; border: 1.5px solid var(--ink); border-radius: 3px; }
+  .way-head { display: flex; align-items: baseline; gap: 8pt; }
+  .tag { font-size: 8.5pt; font-weight: 600; color: var(--blue); background: var(--blue-soft); border-radius: 9pt; padding: 1pt 8pt; }
+  pre { font-size: 9.5pt; }
+  pre.oneline { font-size: 8.4pt; white-space: pre; }
+</style>
+</head>
+<body>
+
+<div class="band">
+  <div class="eyebrow">ReScreen · December 2026</div>
+  <h1>Updating ReScreen</h1>
+  <p>What's new in this version, how to put it on the iMac, and what to try afterwards.</p>
+  <div class="facts">
+    <div><b>About 20 minutes</b>Most of it is the iMac downloading and setting up the DVD player.</div>
+    <div><b>Nothing is lost</b>Your settings are kept, and macOS isn't touched.</div>
+    <div><b>Three ways</b>On the iMac straight from GitHub, from your own computer, or with a USB stick.</div>
+  </div>
+</div>
+
+<!-- ============================== 1 ============================== -->
+<section>
+  <h2><span class="num">1</span>What's new</h2>
+  <p class="lede">Your list, and what this version does about each item.</p>
+  <table>
+    <thead><tr><th style="width:27%">You asked for</th><th>What it does now</th></tr></thead>
+    <tr><td>AirPlay window hides when a device disconnects</td><td>When a device stops mirroring or drops off the network,
+      the standby screen comes back within about a second. UxPlay no longer holds on to the last picture, and ReScreen
+      closes the AirPlay window itself if it stays.</td></tr>
+    <tr><td>iPhone and iPad picture fills the screen</td><td>The picture fills the screen as far as it can without
+      stretching, with black bars at the sides. This also fixes the iPad picture that took up less than half the screen.</td></tr>
+    <tr><td>A DVD player instead of Target Display Mode</td><td>Target Display Mode is gone: its key, card and text.
+      A DVD card appears only when the iMac has a DVD drive (the built-in SuperDrive, or a USB drive). A disc plays full
+      screen by itself, with its own menus. Ejecting or stopping it brings the standby screen back. It uses VLC, because
+      mpv can't show DVD menus. Copy-protected films play through libdvdcss, which this update installs.</td></tr>
+    <tr><td>Apple Remote</td><td>Works everywhere. <span class="btn">MENU</span> opens the settings, goes back, or shows the
+      disc's menu. <span class="btn">▶❚❚</span> plays, pauses and chooses. <span class="btn">+</span> <span class="btn">−</span>
+      change the volume, or move up and down in menus. <span class="btn">◀◀</span> <span class="btn">▶▶</span> change
+      chapter, or change a setting.</td></tr>
+    <tr><td>One Apple-like look</td><td>A new standby screen with frosted panels; a setup assistant on first start; settings
+      on screen (<kbd>S</kbd>, or <span class="btn">MENU</span> on the remote) with Wi-Fi, the name, an AirPlay code, picture,
+      screen sleep and clock; and a Power menu (<kbd>P</kbd>).</td></tr>
+    <tr><td>Mouse pointer hides</td><td>It disappears after 2 seconds without movement, during AirPlay, DVDs and everywhere
+      else, and comes back as soon as the mouse moves.</td></tr>
+    <tr><td>GitHub</td><td>It's on GitHub at <strong>github.com/henrygj1223-droid/rescreen</strong>, with a README that explains how to put the
+      installer on a USB stick. The installer ISO is on its <em>Releases</em> page, kept out of the code.</td></tr>
+    <tr><td>Other iMac models</td><td>Left out, as agreed. This version is made for the 21.5-inch 2011 iMac (iMac12,1).</td></tr>
+  </table>
+  <div class="note">
+    <span class="label">One question for you</span>
+    <p>Your list also says <em>"Allow data transmission through ports while in AirPlay mode."</em> What did you mean?
+    For example, a USB stick or keyboard plugged into the iMac being usable on the Mac that's AirPlaying, or AirPlay over
+    a cable instead of Wi-Fi (that already works with an Ethernet cable plugged straight into the iMac)? Let the person who
+    sent you this know.</p>
+  </div>
+</section>
+
+<!-- ============================== 2 ============================== -->
+<section>
+  <h2><span class="num">2</span>Before you start</h2>
+  <ul class="check">
+    <li><strong>The iMac is on</strong> and showing the standby screen, and it's connected to the internet (Ethernet or
+      Wi-Fi). The update downloads a few hundred MB.</li>
+    <li><strong>The password for the iMac's <code>imac</code> account</strong>: the one chosen when ReScreen was installed.
+      If you don't have it, ask the person who sent you this.</li>
+    <li><strong>For ways B and C, the update, unzipped.</strong> Unzip <code>rescreen-update.zip</code>. You get a folder called
+      <code>rescreen-update</code>, with <code>install.sh</code> and a <code>files</code> folder in it. Keep it as it is.</li>
+  </ul>
+  <p>Then pick one way. <strong>A</strong> is the easiest: all it needs is a keyboard on the iMac.
+  <strong>B</strong> does it from your Mac or PC. <strong>C</strong> is for when A's download doesn't work.</p>
+
+  <!-- ============================== A ============================== -->
+  <h3 class="way-head" style="margin-top:20pt; font-size:15pt">A&nbsp;&nbsp;On the iMac, straight from GitHub <span class="tag">easiest</span></h3>
+  <ol class="steps">
+    <li><strong>Plug a keyboard into the iMac</strong>, if it hasn't got one.</li>
+    <li><strong>Open the text screen.</strong> Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>fn</kbd> + <kbd>F2</kbd>
+      (on a PC keyboard: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F2</kbd>). The screen turns black and asks <code>login:</code>.
+      Type <code>imac</code>, press <kbd>Enter</kbd>, then type the password and press <kbd>Enter</kbd>. Nothing appears while
+      you type the password.</li>
+    <li><strong>Download the newest version.</strong> Type this on one line, exactly:
+<pre class="oneline">wget -qO- https://github.com/henrygj1223-droid/rescreen/archive/main.tar.gz | tar xz</pre>
+      It takes a few seconds and prints nothing when it works.</li>
+    <li><strong>Run the update:</strong>
+<pre>sudo bash rescreen-main/install.sh</pre>
+      Type the password again if it asks. Then see <a href="#watch">What you'll see</a> below.</li>
+    <li><strong>When it says <em>All set</em>,</strong> restart:
+<pre>sudo reboot</pre></li>
+  </ol>
+  <p class="fine">For later updates, do the same again. It always gets the newest version.</p>
+
+  <!-- ============================== B ============================== -->
+  <h3 class="way-head" style="margin-top:20pt; font-size:15pt">B&nbsp;&nbsp;From your computer, over the network <span class="tag">Mac, Windows or Linux</span></h3>
+  <ol class="steps">
+    <li><strong>Open a terminal.</strong> On a Mac: <em>Terminal</em> (in Applications → Utilities). On Windows:
+      <em>PowerShell</em> (from the Start menu). On Linux: your terminal app.</li>
+    <li><strong>Go to the folder that holds <code>rescreen-update</code>.</strong> If it's in Downloads, on a Mac or Linux:
+<pre>cd ~/Downloads</pre>
+      On Windows, <em>Extract All</em> puts it one folder deeper, inside a folder of the same name:
+<pre>cd $HOME\Downloads\rescreen-update</pre></li>
+    <li><strong>Copy it to the iMac.</strong> Type this exactly, including the colon at the end:
+<pre>scp -r rescreen-update imac@imac-display.local:</pre>
+      The first time, it asks <em>Are you sure you want to continue connecting?</em> Type <code>yes</code> and press
+      <kbd>Enter</kbd>. Then type the <code>imac</code> password and press <kbd>Enter</kbd>. Nothing appears while you type it;
+      that's normal.</li>
+    <li><strong>Run the update.</strong> This also restarts the iMac when it's done:
+<pre class="oneline">ssh -t imac@imac-display.local 'sudo bash rescreen-update/install.sh &amp;&amp; sudo reboot'</pre>
+      It asks for the password twice: once to connect, and once for <code>sudo</code>. Then see
+      <a href="#watch">What you'll see</a> below.</li>
+  </ol>
+  <div class="note">
+    <span class="label">If it says it can't find imac-display.local</span>
+    <p>Use the iMac's address instead. It's at the bottom of the standby screen, for example <code>192.168.1.40</code>.
+    Then the commands are <code>scp -r rescreen-update imac@192.168.1.40:</code> and
+    <code>ssh -t imac@192.168.1.40 '…'</code>, with the rest unchanged.</p>
+  </div>
+</section>
+
+<!-- ============================== C ============================== -->
+<section>
+  <h3 class="way-head" style="margin-top:0; font-size:15pt">C&nbsp;&nbsp;On the iMac, with a USB stick <span class="tag">no other computer needed</span></h3>
+  <ol class="steps">
+    <li><strong>Copy the <code>rescreen-update</code> folder onto a USB stick.</strong> Most sticks work as they come.
+      If step 5 fails, format the stick as <em>exFAT</em> or <em>MS-DOS (FAT)</em> on your computer and copy it again.</li>
+    <li><strong>Plug the stick and a keyboard into the iMac.</strong></li>
+    <li><strong>Open the text screen.</strong> Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>fn</kbd> + <kbd>F2</kbd>
+      (on a PC keyboard: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F2</kbd>). The screen turns black and asks <code>login:</code>.
+      Type <code>imac</code>, press <kbd>Enter</kbd>, then type the password and press <kbd>Enter</kbd>. Nothing appears while
+      you type the password.</li>
+    <li><strong>Find the stick:</strong>
+<pre>lsblk -o NAME,SIZE,LABEL</pre>
+      Look for the size of your stick. The iMac's own disk is <code>sda</code>, so the stick is usually <code>sdb</code>.
+      You want the line under it, for example <code>sdb1</code>.</li>
+    <li><strong>Open the stick</strong>, using the name you found:
+<pre>sudo mount /dev/sdb1 /mnt</pre>
+      Type the password again if it asks.</li>
+    <li><strong>Run the update:</strong>
+<pre>sudo bash /mnt/rescreen-update/install.sh</pre>
+      Then see <a href="#watch">What you'll see</a> below.</li>
+    <li><strong>When it says <em>All set</em>,</strong> take the stick out safely and restart:
+<pre>sudo umount /mnt</pre>
+<pre>sudo reboot</pre></li>
+  </ol>
+
+  <h3 id="watch" style="font-size:15pt; margin-top:22pt">What you'll see</h3>
+  <ul>
+    <li>Lines of text scroll by for 10–20 minutes while it downloads and sets things up. A long pause near the
+      middle is the iMac building the DVD library. Leave it alone; it's working.</li>
+    <li>Yellow <em>Warning:</em> lines are fine. It carries on by itself.</li>
+    <li>It ends with <strong>==&gt; All set</strong> and a short summary: the AirPlay name, macOS, and where the settings and logs are.</li>
+    <li>After the restart, the <strong>setup assistant</strong> appears once. Press <kbd>Enter</kbd> through it, or choose
+      <em>Skip setup</em>. Your name and network are already set.</li>
+  </ul>
+  <div class="warn">
+    <span class="label">If it stops before "All set"</span>
+    <p>The last lines say why. Most often it's the internet: check the iMac's connection and run the same command again.
+    It's safe to run as many times as you like. If it stops again, take a photo of the screen and see
+    <a href="#help">section 4</a>.</p>
+  </div>
+</section>
+
+<!-- ============================== 3 ============================== -->
+<section class="newpage">
+  <h2><span class="num">3</span>After the update: try these</h2>
+  <p class="lede">One for each item on your list. Tick what works; note what doesn't.</p>
+
+  <h3>AirPlay</h3>
+  <ul class="check">
+    <li>Mirror an iPhone or iPad (Control Center → Screen Mirroring → <em>iMac Display</em>). The picture fills the screen
+      from top to bottom, with black bars at the sides, and no standby screen beside it.</li>
+    <li>Turn the iPhone or iPad sideways. The picture again fills as much of the screen as it can, without stretching.</li>
+    <li>Stop mirroring. The standby screen comes back within a second or two, with no frozen picture left behind.</li>
+    <li>Mirror again right away. It connects as usual.</li>
+    <li>The mouse pointer disappears 2 seconds after the mouse stops, here and during a DVD, and comes back when you move it.</li>
+  </ul>
+
+  <h3>DVDs</h3>
+  <ul class="check">
+    <li>The standby screen shows a DVD card that says <em>Built-in SuperDrive</em>.</li>
+    <li>Slide in a DVD film. It starts by itself, full screen.</li>
+    <li>The disc's own menu works with the arrow keys and <kbd>Enter</kbd>, and with the remote.</li>
+    <li>During the film: <kbd>Space</kbd> pauses, <kbd>←</kbd> <kbd>→</kbd> jump 10 seconds, <kbd>M</kbd> shows the disc's
+      menu, and <kbd>Esc</kbd> stops it and shows the standby screen.</li>
+    <li>Press <kbd>⏏</kbd> (or <kbd>E</kbd>) during the film. The disc comes out and the standby screen comes back.</li>
+  </ul>
+
+  <h3>Apple Remote</h3>
+  <ul class="check">
+    <li>On the standby screen, <span class="btn">MENU</span> opens the settings. <span class="btn">+</span>
+      <span class="btn">−</span> move up and down, <span class="btn">▶❚❚</span> or the centre button chooses, and
+      <span class="btn">MENU</span> goes back.</li>
+    <li>During a film, <span class="btn">+</span> <span class="btn">−</span> change the volume,
+      <span class="btn">◀◀</span> <span class="btn">▶▶</span> change chapter, and <span class="btn">▶❚❚</span> pauses.</li>
+  </ul>
+
+  <h3>The new screens</h3>
+  <ul class="check">
+    <li>Settings → <em>Wi-Fi</em> lists the networks nearby, and you can join one with its password. The bottom of the
+      standby screen then shows <em>Wi-Fi</em> with the network's name.</li>
+    <li>Settings → <em>Display name</em>: change it. The new name shows on the standby screen and in an iPhone's
+      Screen Mirroring list.</li>
+    <li><kbd>P</kbd> opens the Power menu. <em>Restart into macOS…</em> gets you to macOS; follow what it says on the screen.</li>
+  </ul>
+</section>
+
+<!-- ============================== 4 ============================== -->
+<section id="help" class="newpage">
+  <h2><span class="num">4</span>If something isn't right</h2>
+  <p class="lede">The iMac keeps notes of what happened. Send them, with a few words about what you saw, to the person
+  who sent you this.</p>
+
+  <h3>Getting the notes, from your computer</h3>
+  <p>In a terminal, as in way B. The first command gathers them on the iMac (it asks for the password, maybe twice). The
+  second copies them to your computer, into the folder you're in. Each dark box is one command: type it on one line.</p>
+<pre>ssh -t imac@imac-display.local 'sudo tar -czf /tmp/rescreen-logs.tgz /home/rescreen/.local/state/rescreen /var/log/rescreen-install.log; sudo chmod 644 /tmp/rescreen-logs.tgz'</pre>
+<pre>scp imac@imac-display.local:/tmp/rescreen-logs.tgz .</pre>
+  <p>Send the file <code>rescreen-logs.tgz</code>.</p>
+
+  <h3>Getting the notes, with a USB stick</h3>
+  <p>On the iMac's text screen, as in way C, steps 2 to 5. Then:</p>
+<pre>sudo tar -czf /mnt/rescreen-logs.tgz /home/rescreen/.local/state/rescreen /var/log/rescreen-install.log</pre>
+<pre>sudo umount /mnt</pre>
+  <p>Take the stick out and send the file <code>rescreen-logs.tgz</code> from it.</p>
+
+  <div class="note">
+    <span class="label">Helpful to include</span>
+    <ul style="columns: 2; column-gap: 20pt;">
+      <li>Which item on the list it is, and what you did just before.</li>
+      <li>A photo of the screen, if something odd is on it.</li>
+      <li>For AirPlay: which device, and which iOS or macOS version.</li>
+      <li>For DVDs: which film. Some discs from other regions won't play.</li>
+    </ul>
+  </div>
+
+  <h3>To get back to the iMac's screen</h3>
+  <p>From the text screen, press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>fn</kbd> + <kbd>F1</kbd>
+  (PC keyboard: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F1</kbd>). If the screen stays black, or the standby screen
+  doesn't come back at all, press the power button once, briefly; the iMac turns off properly. Turn it on again. macOS
+  is always still there: hold <kbd>⌥ Option</kbd> at power-on and pick it.</p>
+</section>
+
+</body>
+</html>

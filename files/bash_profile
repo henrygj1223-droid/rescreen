@@ -1,0 +1,10 @@
+# ReScreen: start the display session on the iMac's own screen (first console).
+# Logging in any other way (SSH, the other consoles) gives a normal shell.
+if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    mkdir -p "$HOME/.local/state/rescreen"
+    startx /usr/local/lib/rescreen/session.sh -- -nolisten tcp -keeptty \
+        >"$HOME/.local/state/rescreen/xsession.log" 2>&1
+    # If the session ever stops, wait a moment; the console logs in again and restarts it.
+    sleep 3
+    exit 0
+fi

@@ -1,0 +1,120 @@
+/* Shared by guide.html and update.html. */
+@page {
+  size: Letter;
+  margin: 0.75in 0.8in 0.8in;
+  @bottom-left { content: "ReScreen user guide"; font: 8.5pt Inter, sans-serif; color: #8b949e; }
+  @bottom-right { content: counter(page); font: 8.5pt Inter, sans-serif; color: #8b949e; }
+}
+@page :first {
+  margin: 0;
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+}
+:root {
+  --ink: #1d1d1f; --muted: #5e6470; --line: #dcdfe4; --soft: #f5f5f7;
+  --blue: #0a6cdb; --blue-soft: #e5f1ff; --amber: #8a5a00; --amber-soft: #fff6d6;
+  --night: #0b1026;
+}
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; font-family: Inter, "DejaVu Sans", sans-serif; font-size: 10.5pt; line-height: 1.5; color: var(--ink); }
+p { margin: 0 0 8pt; }
+strong { font-weight: 600; }
+a { color: var(--blue); text-decoration: none; }
+
+/* Cover */
+.cover { height: 11in; background: radial-gradient(120% 80% at 10% 0%, #1d3a8f 0%, rgba(29,58,143,0) 55%),
+         radial-gradient(90% 70% at 100% 15%, #4b2482 0%, rgba(75,36,130,0) 60%),
+         radial-gradient(100% 70% at 80% 100%, #0c5470 0%, rgba(12,84,112,0) 60%), var(--night);
+         color: #f5f5f7; padding: 0.9in 0.85in 0.7in; display: flex; flex-direction: column; break-after: page; }
+.cover .eyebrow { font-size: 10pt; letter-spacing: 0.14em; text-transform: uppercase; color: #7cb8ff; font-weight: 600; }
+.cover h1 { font-size: 46pt; line-height: 1.05; margin: 10pt 0 8pt; font-weight: 700; letter-spacing: -0.02em; }
+.cover .sub { font-size: 15pt; color: #b8c0d0; margin: 0 0 26pt; max-width: 5.8in; line-height: 1.35; }
+.cover img { width: 100%; border-radius: 12px; box-shadow: 0 16px 48px rgba(0,0,0,.55); }
+.cover .intro { font-size: 11pt; color: #d5dae4; margin-top: 24pt; max-width: 6.2in; }
+.cover .contents { margin-top: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 3pt 28pt; font-size: 10pt; color: #d5dae4; border-top: 1px solid rgba(255,255,255,.18); padding-top: 14pt; }
+.cover .contents span { color: #7cb8ff; font-weight: 600; display: inline-block; width: 18pt; }
+
+/* Sections */
+h2 { font-size: 20pt; line-height: 1.2; margin: 0 0 4pt; font-weight: 700; letter-spacing: -0.01em; break-after: avoid; }
+h2 .num { color: var(--blue); margin-right: 8pt; }
+.lede { color: var(--muted); font-size: 11pt; margin-bottom: 14pt; }
+h3 { font-size: 12.5pt; margin: 16pt 0 6pt; font-weight: 600; break-after: avoid; }
+section { margin-bottom: 26pt; }
+.newpage { break-before: page; }
+
+/* Numbered steps */
+ol.steps { list-style: none; counter-reset: step; padding: 0; margin: 0 0 10pt; }
+ol.steps > li { counter-increment: step; position: relative; padding-left: 28pt; margin-bottom: 7pt; break-inside: avoid; }
+ol.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 18pt; height: 18pt; border-radius: 50%;
+  background: var(--blue); color: #fff; font-weight: 600; font-size: 9pt; display: flex; align-items: center; justify-content: center; }
+ol.steps.continue { counter-reset: none; }
+ul { margin: 0 0 10pt; padding-left: 16pt; }
+ul li { margin-bottom: 4pt; break-inside: avoid; }
+
+/* Keys and commands */
+kbd { font-family: Inter, sans-serif; font-size: 8.8pt; font-weight: 600; display: inline-block; min-width: 15pt; text-align: center;
+  padding: 0.5pt 5pt; border: 1px solid #c6ccd2; border-bottom-width: 2px; border-radius: 4px; background: #fff; color: var(--ink); line-height: 1.45; white-space: nowrap; }
+.btn { font-family: Inter, sans-serif; font-size: 8.3pt; font-weight: 600; display: inline-block; min-width: 15pt; text-align: center;
+  padding: 0.5pt 6pt; border-radius: 9pt; background: #2c2c2e; color: #fff; line-height: 1.5; white-space: nowrap; letter-spacing: 0.02em; }
+code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.8pt; background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0.5pt 4pt; white-space: nowrap; }
+pre { font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; background: var(--night); color: #e6edf3; border-radius: 6px; padding: 8pt 11pt; margin: 4pt 0 8pt; white-space: pre-wrap; break-inside: avoid; }
+
+/* Callouts */
+.note, .warn { border-radius: 8px; padding: 9pt 12pt; margin: 10pt 0 12pt; break-inside: avoid; }
+.note { background: var(--blue-soft); border-left: 3px solid var(--blue); }
+.warn { background: var(--amber-soft); border-left: 3px solid #d4a72c; }
+.note p:last-child, .warn p:last-child, .note ul:last-child { margin-bottom: 0; }
+.label { font-weight: 700; display: block; margin-bottom: 2pt; }
+.note .label { color: var(--blue); }
+.warn .label { color: var(--amber); }
+
+/* Figures */
+figure { margin: 6pt 0 14pt; break-inside: avoid; }
+figure img { width: 100%; display: block; border-radius: 10px; }
+figcaption { font-size: 9pt; color: var(--muted); margin-top: 5pt; }
+.annotated { position: relative; }
+.pin { position: absolute; transform: translate(-50%, -50%); width: 15pt; height: 15pt; border-radius: 50%; background: #ffc83d; color: #1d1d1f;
+  font-weight: 700; font-size: 8.5pt; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1.5pt var(--night); }
+.legend { list-style: none; padding: 0; margin: 0 0 6pt; }
+.legend li { position: relative; padding-left: 26pt; margin-bottom: 6pt; break-inside: avoid; }
+.legend li b.n { position: absolute; left: 0; top: 0; width: 17pt; height: 17pt; border-radius: 50%; background: #ffc83d; color: #1d1d1f;
+  font-size: 9pt; display: flex; align-items: center; justify-content: center; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; margin: 6pt 0 12pt; font-size: 9.8pt; break-inside: auto; }
+th { text-align: left; font-weight: 600; color: var(--muted); font-size: 8.8pt; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1.5px solid var(--ink); padding: 4pt 8pt 5pt 0; }
+td { vertical-align: top; border-bottom: 1px solid var(--line); padding: 6pt 8pt 6pt 0; }
+tr { break-inside: avoid; }
+td:first-child { font-weight: 600; }
+table.plain td:first-child { font-weight: normal; }
+table.compact { font-size: 9.5pt; }
+table.compact td { padding: 4pt 8pt 4pt 0; line-height: 1.42; }
+.sect td { background: var(--soft); font-weight: 700; color: var(--muted); font-size: 8.8pt; letter-spacing: 0.04em; padding: 4pt 6pt; }
+
+/* Three ways cards */
+.ways { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10pt; margin: 8pt 0 14pt; }
+.way { border: 1px solid var(--line); border-radius: 10px; padding: 10pt 11pt; break-inside: avoid; }
+.way h4 { margin: 0 0 2pt; font-size: 12pt; }
+.way .for { color: var(--muted); font-size: 9pt; margin-bottom: 7pt; line-height: 1.35; }
+.way dl { margin: 0; font-size: 9pt; }
+.way dt { font-weight: 600; color: var(--muted); font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 5pt; }
+.way dd { margin: 0; line-height: 1.35; }
+
+.pair { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16pt; align-items: start; margin-bottom: 4pt; }
+.pair.narrow-pic { grid-template-columns: 1.45fr 1fr; }
+.pair.wide-pic { grid-template-columns: 1fr 1.05fr; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 18pt; }
+.keep { break-inside: avoid; }
+
+/* Quick reference */
+.qr h2 { margin-bottom: 12pt; }
+.qr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12pt; }
+.qr-box { border: 1.5px solid var(--ink); border-radius: 10px; padding: 10pt 12pt; break-inside: avoid; }
+.qr-box h4 { margin: 0 0 6pt; font-size: 11pt; }
+.qr-box p, .qr-box li { font-size: 9.5pt; }
+.qr-box ol { padding-left: 14pt; margin: 0; }
+.qr-box table { margin: 0; font-size: 9.5pt; }
+.qr-box td { padding: 3pt 6pt 3pt 0; }
+.wide { grid-column: 1 / -1; }
+.fine { font-size: 8.5pt; color: var(--muted); }

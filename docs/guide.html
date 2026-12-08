@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ReScreen User Guide</title>
+<!-- Printed to docs/ReScreen-User-Guide.pdf with a Chromium-family browser:
+     chromium --headless --no-pdf-header-footer --print-to-pdf=docs/ReScreen-User-Guide.pdf docs/guide.html -->
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================== COVER ============================== -->
+<div class="cover">
+  <div class="eyebrow">User guide</div>
+  <h1>ReScreen</h1>
+  <p class="sub">Use your 2011 iMac as a screen for your Mac, iPhone, iPad and PC, and as a DVD player.</p>
+  <img src="images/standby.jpg" alt="The ReScreen standby screen">
+  <p class="intro">When you turn the iMac on, it goes straight to this standby screen. Connect a device
+  and its picture fills the screen; disconnect it and the standby screen comes back. Slide in a DVD and it
+  plays. There's no desktop and no login, and you can work it all with the keyboard or an Apple Remote.</p>
+  <div class="contents">
+    <div><span>1</span>The standby screen</div>
+    <div><span>7</span>DVDs</div>
+    <div><span>2</span>The first start</div>
+    <div><span>8</span>The Apple Remote</div>
+    <div><span>3</span>Turning it on and off</div>
+    <div><span>9</span>Keys</div>
+    <div><span>4</span>Starting ReScreen by itself</div>
+    <div><span>10</span>Settings and Wi-Fi</div>
+    <div><span>5</span>AirPlay</div>
+    <div><span>11</span>If something goes wrong</div>
+    <div><span>6</span>Moonlight</div>
+    <div><span>&#9733;</span>Quick reference</div>
+  </div>
+</div>
+
+<!-- ============================== 1 ============================== -->
+<section>
+  <h2><span class="num">1</span>The standby screen</h2>
+  <p class="lede">This is what the iMac shows while nothing else is showing.</p>
+  <figure class="annotated">
+    <img src="images/standby.jpg" alt="">
+    <div class="pin" style="left:32%; top:21%">1</div>
+    <div class="pin" style="left:40.5%; top:33.9%">2</div>
+    <div class="pin" style="left:3.75%; top:40.7%">3</div>
+    <div class="pin" style="left:3.6%; top:93.9%">4</div>
+    <div class="pin" style="left:61.8%; top:93.9%">5</div>
+  </figure>
+  <ol class="legend">
+    <li><b class="n">1</b><strong>Date and time.</strong></li>
+    <li><b class="n">2</b><strong>Name and status.</strong> The name other devices see, <em>iMac Display</em>, and what the
+      iMac is doing: <em>Ready</em>, <em>Showing&nbsp;…</em>, <em>Playing a DVD</em> or <em>Not connected to a network</em>.</li>
+    <li><b class="n">3</b><strong>The ways to use it</strong>, each with short steps: AirPlay, Moonlight, and DVD
+      (only when the iMac has a DVD drive). The line at the bottom of each card says whether it's ready.
+      Computers found by Moonlight are listed with a number to press.</li>
+    <li><b class="n">4</b><strong>Network.</strong> How the iMac is connected (<em>Ethernet</em>, <em>Wi-Fi</em> with the
+      network's name, or <em>Direct cable</em>) and its address. <code>imac-display.local</code> is its name on your network.</li>
+    <li><b class="n">5</b><strong>Keys you can press.</strong> They're all explained in <a href="#keys">section 9</a>.</li>
+  </ol>
+  <div class="note">
+    <span class="label">Screen sleep</span>
+    <p>After 10 minutes with nothing showing, the screen turns off. It turns back on when a device connects,
+    a DVD goes in, or you press a key or a remote button. The first key only wakes the screen, so it doesn't do anything
+    else. You can change the time in the settings (<a href="#settings">section 10</a>).</p>
+  </div>
+</section>
+
+<!-- ============================== 2 ============================== -->
+<section class="newpage">
+  <h2><span class="num">2</span>The first start</h2>
+  <p class="lede">The first time ReScreen starts, a short setup assistant appears. It takes about a minute.</p>
+  <div class="pair wide-pic">
+    <div>
+      <ol class="steps">
+        <li><strong>Welcome.</strong> Press <kbd>Enter</kbd> to continue, or choose <em>Skip setup</em>.</li>
+        <li><strong>Name this display.</strong> Keep <em>iMac Display</em>, or choose <em>Choose a different name</em>
+          and type one, for example <em>Living Room</em>. Macs, iPhones and iPads show this name.</li>
+        <li><strong>Connect to your network.</strong> If an Ethernet cable is plugged in, it says so: press
+          <kbd>Enter</kbd>. Otherwise choose <em>Choose a Wi-Fi network</em> (see <a href="#settings">section 10</a>).</li>
+        <li><strong>You're all set.</strong> Press <kbd>Enter</kbd> to start using it.</li>
+      </ol>
+      <p>Move between the buttons with <kbd>↑</kbd> <kbd>↓</kbd>, press <kbd>Enter</kbd> to choose, and
+      <kbd>Esc</kbd> to go back a step. With the Apple Remote: <span class="btn">+</span> <span class="btn">−</span> to move, the
+      centre or <span class="btn">▶❚❚</span> button to choose, <span class="btn">MENU</span> to go back.</p>
+      <p class="fine">To see the assistant again: Settings → <em>Run setup again</em>.</p>
+    </div>
+    <figure style="margin:0"><img src="images/setup.jpg" alt="The setup assistant's welcome page"></figure>
+  </div>
+</section>
+
+<!-- ============================== 3 ============================== -->
+<section>
+  <h2><span class="num">3</span>Turning it on and off</h2>
+  <h3>Turning it on</h3>
+  <p>Press the power button on the back of the iMac. A short boot menu appears, and after a few seconds
+  ReScreen starts by itself. ReScreen is the first entry, called <strong>Debian GNU/Linux</strong>.</p>
+  <p>If your macOS disk uses the older HFS+ format, the menu also lists <strong>macOS High Sierra</strong>. Use
+  <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd> to pick it.</p>
+  <div class="warn">
+    <span class="label">If macOS starts instead</span>
+    <p>Restart and hold <kbd>⌥ Option</kbd> until disk icons appear, then pick <strong>EFI Boot</strong>. To make
+    ReScreen start by itself every time, see <a href="#default">section 4</a>.</p>
+  </div>
+  <div class="pair">
+    <div>
+      <h3 style="margin-top:4pt">The Power menu</h3>
+      <p>Press <kbd>P</kbd>. Choose with <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd>, or press the letter:</p>
+      <table class="plain">
+        <tr><td style="width:44%">Turn Off</td><td><kbd>P</kbd> again</td></tr>
+        <tr><td>Restart</td><td><kbd>R</kbd></td></tr>
+        <tr><td>Restart into macOS</td><td><kbd>O</kbd>, then <kbd>Enter</kbd>. Only shown if macOS was found.
+          To come back, restart the iMac again.</td></tr>
+        <tr><td>Change your mind</td><td><kbd>Esc</kbd></td></tr>
+      </table>
+      <p class="fine">A short press of the power button also turns it off properly. Only hold the power button down if the
+      iMac is completely frozen: holding it cuts the power without shutting down.</p>
+    </div>
+    <figure style="margin:0"><img src="images/power.jpg" alt="The Power menu"></figure>
+  </div>
+</section>
+
+<!-- ============================== Which way ============================== -->
+<section>
+  <h2>Which way should I use?</h2>
+  <p class="lede">The standby screen shows all of them.</p>
+  <div class="ways">
+    <div class="way">
+      <h4>AirPlay</h4>
+      <div class="for">Any Mac (Intel or Apple silicon), iPhone or iPad</div>
+      <dl>
+        <dt>Delay</dt><dd>Small but noticeable. Fine for documents, slides and video, but not games.</dd>
+        <dt>Connection</dt><dd>Same Wi-Fi network, or a direct Ethernet cable</dd>
+        <dt>Install anything?</dt><dd>No, it's built into Apple devices</dd>
+      </dl>
+    </div>
+    <div class="way">
+      <h4>Moonlight</h4>
+      <div class="for">Windows, Linux or Mac</div>
+      <dl>
+        <dt>Delay</dt><dd>Lowest. The iMac's keyboard and mouse control the computer.</dd>
+        <dt>Connection</dt><dd>Same network, or a direct Ethernet cable</dd>
+        <dt>Install anything?</dt><dd>Sunshine (free) on the computer</dd>
+      </dl>
+    </div>
+    <div class="way">
+      <h4>DVD</h4>
+      <div class="for">DVD films, in the iMac's own slot or a USB DVD drive</div>
+      <dl>
+        <dt>Delay</dt><dd>None: the iMac plays the disc itself.</dd>
+        <dt>Connection</dt><dd>None needed</dd>
+        <dt>Install anything?</dt><dd>No</dd>
+      </dl>
+    </div>
+  </div>
+  <h3>No router? Use a direct cable</h3>
+  <p>Plug an Ethernet cable from the computer straight into the iMac. A Mac without an Ethernet port needs a
+  USB-C to Ethernet adapter. After 10–20 seconds, the bottom of the standby screen shows <em>Direct cable</em>.
+  Then use AirPlay or Moonlight as usual.</p>
+</section>
+
+<!-- ============================== 4 ============================== -->
+<section id="default" class="newpage">
+  <h2><span class="num">4</span>Starting ReScreen by itself</h2>
+  <p class="lede">The Mac's own startup chooser may keep picking macOS. You only need to fix this once.</p>
+  <h3>The easy way</h3>
+  <ol class="steps">
+    <li>Turn the iMac on and immediately hold <kbd>⌥ Option</kbd> until the disk icons appear.</li>
+    <li>Use <kbd>←</kbd> <kbd>→</kbd> to highlight <strong>EFI Boot</strong>.</li>
+    <li>Hold <kbd>Control</kbd> and press <kbd>Enter</kbd>. The arrow under the icon turns into a circular arrow, which means
+      "always start from this disk".</li>
+  </ol>
+  <p>Restart to check. If macOS still starts on its own, use the way below.</p>
+  <div class="keep">
+  <h3>The sure way, from macOS Recovery</h3>
+  <ol class="steps">
+    <li>Turn the iMac on holding <kbd>⌘ Command</kbd> + <kbd>R</kbd> until the Apple logo appears.</li>
+    <li>From the menu bar, choose <strong>Utilities → Terminal</strong>.</li>
+    <li>Type <code>diskutil list</code> and press <kbd>Enter</kbd>. Look for a partition named <strong>EFI</strong> that's
+      about <strong>1 GB</strong>, listed after Macintosh HD. Don't use the small one at the top. Note its
+      identifier, for example <code>disk0s4</code>.</li>
+    <li>Type the following, using your identifier, and press <kbd>Enter</kbd>. It prints a folder name, for example <code>/Volumes/NO NAME</code>.
+<pre>diskutil mount disk0s4</pre></li>
+    <li>Type this on one line, using that folder name if it's different, and press <kbd>Enter</kbd>:
+<pre>bless --mount "/Volumes/NO NAME" --setBoot --file "/Volumes/NO NAME/EFI/debian/grubx64.efi" --shortform</pre></li>
+    <li>Choose <strong>Apple menu → Restart</strong>.</li>
+  </ol>
+  </div>
+  <p class="fine">If you later pick a disk in macOS's <em>Startup Disk</em> settings, do this again.</p>
+</section>
+
+<!-- ============================== 5 AirPlay ============================== -->
+<section class="newpage">
+  <h2><span class="num">5</span>AirPlay: Macs, iPhones and iPads</h2>
+  <p class="lede">AirPlay is built into Apple devices, so there's nothing to install.</p>
+  <div class="two">
+    <div class="keep">
+      <h3 style="margin-top:4pt">From a Mac</h3>
+      <ol class="steps">
+        <li>Make sure the Mac is on the same network as the iMac, or connected to it by cable.</li>
+        <li>Click <strong>Control Center</strong> in the menu bar, then <strong>Screen Mirroring</strong>.</li>
+        <li>Choose <strong>iMac Display</strong>.</li>
+      </ol>
+      <p><strong>As an extra screen</strong> instead of a copy: in the Screen Mirroring menu, choose <em>Use As
+      Separate Display</em>. On some macOS versions it's in <strong>System Settings → Displays</strong>: select
+      <em>iMac Display</em> and set <strong>Use as</strong> to <strong>Extended display</strong>.</p>
+      <p><strong>To stop:</strong> open Screen Mirroring again and click <em>iMac Display</em>.</p>
+    </div>
+    <div class="keep">
+      <h3 style="margin-top:4pt">From an iPhone or iPad</h3>
+      <ol class="steps">
+        <li>Connect to the same Wi-Fi network as the iMac.</li>
+        <li>Open <strong>Control Center</strong>. Swipe down from the top-right corner, or up from the
+          bottom on devices with a Home button.</li>
+        <li>Tap <strong>Screen Mirroring</strong>, then <strong>iMac Display</strong>.</li>
+      </ol>
+      <p><strong>To stop:</strong> Control Center → Screen Mirroring → <em>Stop Mirroring</em>.</p>
+      <p><strong>The picture fills the screen</strong> as far as it can without being stretched or cut off. An upright
+      iPad or iPhone fills the screen's height, with black bars at the sides; turn it sideways to fill more.</p>
+    </div>
+  </div>
+  <div class="note">
+    <span class="label">Good to know</span>
+    <ul style="columns: 2; column-gap: 22pt;">
+      <li>Sound plays through the iMac's speakers. Change the volume on the device that's showing.</li>
+      <li>When a device stops or goes away (asleep, out of range), the iMac closes its picture and the standby screen
+        comes back, within a few seconds.</li>
+      <li>In apps like Photos or YouTube, the AirPlay button sends just the video. You don't need to mirror the whole screen.</li>
+      <li>Another device can take over the screen while one is showing.</li>
+      <li>For more privacy, turn on <em>AirPlay code</em> in the settings. The standby screen then shows a 4-digit code that
+        devices ask for the first time.</li>
+      <li>The mouse pointer hides by itself. Move the mouse to see it.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============================== 6 Moonlight ============================== -->
+<section class="newpage">
+  <h2><span class="num">6</span>Moonlight: any computer, lowest delay</h2>
+  <p class="lede">Moonlight on the iMac shows a computer running <strong>Sunshine</strong>, a free program. It has the
+  least delay, and the iMac's own keyboard and mouse control that computer.</p>
+
+  <h3>Once, on the computer: install Sunshine</h3>
+  <ol class="steps">
+    <li>Download Sunshine from LizardByte. Search the web for <em>LizardByte Sunshine</em>. It runs on Windows,
+      Linux and macOS.</li>
+    <li>Install it and start it. On that computer, open <code>https://localhost:47990</code> in a web browser.
+      The browser warns that the page isn't secure; that's expected here, so choose
+      <em>Advanced</em> and continue.</li>
+    <li>Create a username and password for Sunshine. You'll use them to open this page again.</li>
+  </ol>
+
+  <h3>Once per computer: pair it with the iMac</h3>
+  <div class="pair narrow-pic">
+    <ol class="steps continue">
+      <li>On the iMac, the computer appears under <strong>Moonlight</strong> with a number. Press that number.</li>
+      <li>A 4-digit code appears on the iMac, as in the picture.</li>
+      <li>In Sunshine's web page, open the <strong>PIN</strong> tab, type the code, give the iMac a name, and click
+        <strong>Send</strong>. The iMac then shows the computer's screen.</li>
+    </ol>
+    <figure style="margin:0">
+      <img src="images/pair.jpg" alt="The pairing code on the iMac">
+    </figure>
+  </div>
+
+  <h3>Every day after that</h3>
+  <ul>
+    <li><strong>It connects by itself.</strong> Whenever that computer is on with Sunshine running, the iMac shows it.
+      You can turn this off in the settings (<em>Moonlight: connect by itself</em>).</li>
+    <li><strong>The iMac's keyboard and mouse</strong> control the computer while it's showing.</li>
+    <li><strong>To stop,</strong> press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>Q</kbd> on the iMac's keyboard.
+      On a non-Apple keyboard, that's <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>Q</kbd>. The standby screen comes back, and the
+      computer won't reconnect by itself until it goes away and comes back. Press its number to show it sooner.</li>
+    <li><strong>An extra screen instead of a copy.</strong> Sunshine shows the computer's own screen. To use the iMac
+      as an <em>extra</em> screen, give the computer a virtual display. On Windows, <strong>Apollo</strong> (a version of
+      Sunshine) does this for you. On a Mac, <strong>BetterDisplay</strong> can create one.</li>
+  </ul>
+</section>
+
+<!-- ============================== 7 DVDs ============================== -->
+<section class="newpage">
+  <h2><span class="num">7</span>DVDs</h2>
+  <p class="lede">The 2011 iMac has a DVD slot (the SuperDrive) on its right side. A USB DVD drive works too.</p>
+  <div class="pair">
+    <div>
+      <ol class="steps">
+        <li>Slide a DVD into the slot, label facing you. The iMac wakes up if it was asleep.</li>
+        <li>The film starts by itself, usually with the disc's own menu. If it doesn't, press <kbd>D</kbd>, or
+          <span class="btn">▶❚❚</span> on the Apple Remote.</li>
+        <li>Choose <em>Play</em> in the disc's menu with the arrow keys and <kbd>Enter</kbd>, or the remote.</li>
+      </ol>
+      <p>When the film ends or you stop it, the standby screen comes back. The DVD card shows the disc's name, so you can
+      play it again with <kbd>D</kbd>.</p>
+      <p><strong>To take the disc out,</strong> press the <kbd>⏏</kbd> Eject key at the top right of an Apple keyboard,
+      or <kbd>E</kbd>. If the film is playing, it stops first.</p>
+    </div>
+    <figure style="margin:0"><img src="images/dvd-card.jpg" alt="The DVD card with a disc in the drive"></figure>
+  </div>
+
+  <h3>While a DVD plays</h3>
+  <table>
+    <thead><tr><th style="width:30%">To</th><th style="width:34%">Keyboard</th><th>Apple Remote</th></tr></thead>
+    <tr class="sect"><td colspan="3">In the disc's menu</td></tr>
+    <tr><td>Move around the menu</td><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td><span class="btn">+</span> <span class="btn">−</span> <span class="btn">◀◀</span> <span class="btn">▶▶</span></td></tr>
+    <tr><td>Choose</td><td><kbd>Enter</kbd> or <kbd>Space</kbd></td><td>Centre button or <span class="btn">▶❚❚</span></td></tr>
+    <tr><td>Stop the DVD</td><td><kbd>Esc</kbd></td><td><span class="btn">MENU</span></td></tr>
+    <tr class="sect"><td colspan="3">During the film</td></tr>
+    <tr><td>Pause and play</td><td><kbd>Space</kbd> or <kbd>Enter</kbd></td><td><span class="btn">▶❚❚</span> or the centre button</td></tr>
+    <tr><td>Volume</td><td><kbd>↑</kbd> <kbd>↓</kbd> or the volume keys</td><td><span class="btn">+</span> <span class="btn">−</span></td></tr>
+    <tr><td>Next or previous chapter</td><td><kbd>Page Down</kbd> <kbd>Page Up</kbd></td><td><span class="btn">▶▶</span> <span class="btn">◀◀</span></td></tr>
+    <tr><td>Jump 10 seconds</td><td><kbd>→</kbd> forward, <kbd>←</kbd> back</td><td></td></tr>
+    <tr><td>The disc's menu</td><td><kbd>M</kbd></td><td><span class="btn">MENU</span></td></tr>
+    <tr><td>Stop</td><td><kbd>Esc</kbd> or <kbd>Q</kbd></td><td><span class="btn">MENU</span> twice</td></tr>
+    <tr><td>Stop and eject</td><td><kbd>⏏</kbd> Eject or <kbd>E</kbd></td><td></td></tr>
+  </table>
+  <div class="note">
+    <span class="label">Good to know</span>
+    <ul>
+      <li>Music CDs don't play: ReScreen plays DVD films. To stop DVDs from starting by themselves, turn off
+        <em>Play DVDs when inserted</em> in the settings.</li>
+      <li>Most shop-bought films are copy-protected. ReScreen reads them with <em>libdvdcss</em>, which is set up when it's
+        installed. Whether you may use libdvdcss depends on the laws where you live.</li>
+      <li>DVDs are sold for one region of the world. A disc from another region may not play.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============================== 8 Remote ============================== -->
+<section>
+  <h2><span class="num">8</span>The Apple Remote</h2>
+  <p class="lede">The small Apple Remote, white or aluminium, works everywhere on ReScreen. Point it at the front of
+  the iMac.</p>
+  <table>
+    <thead><tr><th style="width:17%">Button</th><th style="width:27%">Standby screen</th><th style="width:27%">Settings and setup</th><th>DVD</th></tr></thead>
+    <tr><td><span class="btn">MENU</span></td><td>Open the settings</td><td>Go back, or close</td><td>The disc's menu; in the menu, stop the DVD</td></tr>
+    <tr><td><span class="btn">▶❚❚</span></td><td>Play the DVD in the drive</td><td>Choose</td><td>Pause and play; in the menu, choose</td></tr>
+    <tr><td>Centre button</td><td>Play the DVD, or open the settings if there's no disc</td><td>Choose</td><td>Pause and play; in the menu, choose</td></tr>
+    <tr><td><span class="btn">+</span> <span class="btn">−</span></td><td>Volume</td><td>Move up and down</td><td>Volume; in the menu, move up and down</td></tr>
+    <tr><td><span class="btn">◀◀</span> <span class="btn">▶▶</span></td><td></td><td>Change a setting's value</td><td>Previous and next chapter; in the menu, left and right</td></tr>
+  </table>
+  <p class="fine">The aluminium remote has a separate centre button; on the white one, the centre is the <span class="btn">▶❚❚</span>
+  button. If the remote does nothing, check its battery and that nothing blocks the front of the iMac. If another
+  Mac nearby is paired to the remote, that Mac reacts too.</p>
+</section>
+
+<!-- ============================== 9 Keys ============================== -->
+<section id="keys" class="newpage">
+  <h2><span class="num">9</span>Keys</h2>
+  <p class="lede">These work on the standby screen, with the iMac's own keyboard.</p>
+  <table>
+    <thead><tr><th style="width:38%">Key</th><th>What it does</th></tr></thead>
+    <tr><td><kbd>S</kbd></td><td>Open the settings.</td></tr>
+    <tr><td><kbd>↑</kbd> <kbd>↓</kbd> or the brightness keys</td><td>Make the screen brighter or dimmer.</td></tr>
+    <tr><td>The volume keys</td><td>Make the sound louder or quieter.</td></tr>
+    <tr><td><kbd>1</kbd> to <kbd>9</kbd></td><td>Show that Moonlight computer, or pair with it the first time.</td></tr>
+    <tr><td><kbd>M</kbd></td><td>Open the full Moonlight app. You'd only need it to add a computer by its address.</td></tr>
+    <tr><td><kbd>D</kbd></td><td>Play the DVD in the drive.</td></tr>
+    <tr><td><kbd>⏏</kbd> Eject, or <kbd>E</kbd></td><td>Eject the disc.</td></tr>
+    <tr><td><kbd>P</kbd></td><td>The Power menu: turn off, restart, or restart into macOS.</td></tr>
+    <tr><td>Any key</td><td>Wake the screen when it's off.</td></tr>
+    <tr><td><kbd>Control</kbd> <kbd>Option</kbd> <kbd>Shift</kbd> <kbd>Q</kbd></td><td>Stop showing a Moonlight computer.</td></tr>
+    <tr><td><kbd>Control</kbd> <kbd>Option</kbd> <kbd>fn</kbd> <kbd>F2</kbd></td><td>Open a text screen for maintenance (section 10). To come
+      back, press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>fn</kbd> <kbd>F1</kbd>.</td></tr>
+  </table>
+  <p>On the settings and setup pages: <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>←</kbd> <kbd>→</kbd> change a value,
+  <kbd>Enter</kbd> chooses, and <kbd>Esc</kbd> goes back.</p>
+</section>
+
+<!-- ============================== 10 Settings ============================== -->
+<section id="settings" class="newpage">
+  <h2><span class="num">10</span>Settings and Wi-Fi</h2>
+  <p class="lede">Press <kbd>S</kbd> on the standby screen, or <span class="btn">MENU</span> on the Apple Remote.</p>
+  <div class="pair">
+    <div>
+      <p>Move with <kbd>↑</kbd> <kbd>↓</kbd>. For a setting with choices, press <kbd>Enter</kbd> or <kbd>←</kbd>
+      <kbd>→</kbd> to change it; it's saved straight away. A setting with <strong>›</strong> opens its own page.
+      <kbd>Esc</kbd> closes the settings.</p>
+      <table class="plain">
+        <tr><td style="width:42%"><strong>Display name</strong></td><td>The name on the screen and in AirPlay menus. Type a new one and press <kbd>Enter</kbd>.</td></tr>
+        <tr><td><strong>Wi-Fi</strong></td><td>Choose a network (below).</td></tr>
+        <tr><td><strong>AirPlay code</strong></td><td>On: devices must type a 4-digit code, shown on the standby screen, the first time.</td></tr>
+        <tr><td><strong>AirPlay picture</strong></td><td><em>Lowest delay</em> for using it as a monitor; <em>Smoothest</em> keeps sound and picture in step, for films.</td></tr>
+        <tr><td><strong>Turn screen off</strong></td><td>After 5 to 60 minutes with nothing showing, or never.</td></tr>
+        <tr><td><strong>Clock</strong></td><td>12-hour or 24-hour.</td></tr>
+        <tr><td><strong>Moonlight</strong></td><td>Connect by itself or not; sound from the iMac or from the computer.</td></tr>
+        <tr><td><strong>Play DVDs when inserted</strong></td><td>On or off.</td></tr>
+        <tr><td><strong>Run setup again</strong></td><td>The setup assistant from section 2.</td></tr>
+      </table>
+    </div>
+    <figure style="margin:0"><img src="images/settings.jpg" alt="The settings"></figure>
+  </div>
+
+  <h3>Choosing a Wi-Fi network</h3>
+  <div class="pair">
+    <div>
+      <ol class="steps">
+        <li>In the settings, choose <strong>Wi-Fi</strong>. After a few seconds, the networks the iMac can see are listed,
+          strongest first.</li>
+        <li>Choose yours and press <kbd>Enter</kbd>.</li>
+        <li>Type its password and press <kbd>Enter</kbd>. The dots hide what you type; press <kbd>Tab</kbd> to see it.</li>
+      </ol>
+      <p>ReScreen works best with an Ethernet cable to your router, because there's less delay.</p>
+      <p class="fine">If it says the Wi-Fi isn't working, its firmware didn't download during setup. Plug in Ethernet and run the
+      installer again (the README explains how).</p>
+    </div>
+    <figure style="margin:0"><img src="images/wifi.jpg" alt="Choosing a Wi-Fi network"></figure>
+  </div>
+</section>
+
+<section class="keep">
+  <h3>More settings, in the settings file</h3>
+  <p>A few rarely needed settings are only in the text file <code>/etc/rescreen.conf</code>, where each one is explained:
+  extra options for AirPlay and Moonlight, Moonlight's frame rate and quality, turning AirPlay, Moonlight or DVDs off
+  completely, and what <em>Restart into macOS</em> does.</p>
+  <ol class="steps">
+    <li>On the iMac, press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>fn</kbd> + <kbd>F2</kbd>. A text screen with <code>login:</code> appears.</li>
+    <li>Type <code>imac</code> and press <kbd>Enter</kbd>. Then type your password and press <kbd>Enter</kbd>.
+      Nothing shows while you type the password. That's normal.</li>
+    <li>Open the file with <code>sudo nano /etc/rescreen.conf</code> (type your password again if it asks), change the value after the <code>=</code> sign, save with
+      <kbd>Control</kbd> + <kbd>O</kbd> then <kbd>Enter</kbd>, and close with <kbd>Control</kbd> + <kbd>X</kbd>.</li>
+    <li>Restart the iMac with <code>sudo reboot</code>.</li>
+  </ol>
+  <p class="fine">From another computer on the same network, you can also do this over SSH:
+  <code>ssh imac@imac-display.local</code>.</p>
+</section>
+
+<!-- ============================== 11 Troubleshooting ============================== -->
+<section class="newpage">
+  <h2><span class="num">11</span>If something goes wrong</h2>
+  <table class="compact">
+    <thead><tr><th style="width:34%">What you see</th><th>What to try</th></tr></thead>
+    <tr><td>The iMac starts macOS instead of ReScreen</td><td>Hold <kbd>⌥ Option</kbd> at power-on and pick <strong>EFI Boot</strong>.
+      To fix it for good, see <a href="#default">section 4</a>.</td></tr>
+    <tr><td>The screen is black</td><td>It's probably asleep. Press any key.</td></tr>
+    <tr><td>"Not connected to a network"</td><td>Plug in an Ethernet cable, or choose a Wi-Fi network in the settings.</td></tr>
+    <tr><td><em>iMac Display</em> isn't in the AirPlay list</td><td>Check that the device is on the same network, and that the AirPlay card says
+      <em>Ready</em>. After the iMac starts, wait a minute and try again.</td></tr>
+    <tr><td>A computer isn't listed under Moonlight</td><td>Check that Sunshine is running on it and it's on the same network. On Windows, allow
+      Sunshine through the firewall when asked. You can also press <kbd>M</kbd> and add the computer by its IP address.</td></tr>
+    <tr><td>"Pairing didn't finish"</td><td>The code was mistyped or not entered. Press the computer's number to get a new code.</td></tr>
+    <tr><td>"Couldn't show …"</td><td>If the iMac was removed in Sunshine, press the computer's number to pair again.</td></tr>
+    <tr><td>"Couldn't play this disc"</td><td>Clean the disc and try again. A film from another region of the world may not play. If it
+      says libdvdcss isn't installed, plug in Ethernet and run the installer again.</td></tr>
+    <tr><td>The DVD card says "Can't read the drive", or the Apple Remote does nothing</td><td>Restart the iMac once after
+      updating ReScreen. For the remote, also check its battery.</td></tr>
+    <tr><td>The picture glitches or stutters</td><td>In the settings file, set <code>extra_args = -avdec</code> under <code>[airplay]</code>, or
+      <code>extra_args = --video-decoder software</code> under <code>[moonlight]</code>.</td></tr>
+    <tr><td>AirPlay sound is out of step with the picture</td><td>Settings → <em>AirPlay picture</em> → <em>Smoothest</em>.</td></tr>
+    <tr><td>Stuck in the Moonlight app, or the screen is frozen</td><td>Press the power button once, briefly. The iMac turns off properly. Then turn it back on.</td></tr>
+    <tr><td>Stripes, flicker or freezes in macOS too</td><td>The graphics chips in 2011 iMacs often wear out with age. That's a hardware fault, not ReScreen.</td></tr>
+  </table>
+  <div class="note">
+    <span class="label">Asking for help?</span>
+    <p>These files say what happened: <code>home.log</code> (the screen), <code>uxplay.log</code> (AirPlay),
+    <code>moonlight.log</code> and <code>dvd.log</code>, all in <code>~rescreen/.local/state/rescreen/</code>, and
+    <code>/var/log/rescreen-install.log</code> (ReScreen's setup). Open the text screen (section 10) and use
+    <code>less</code> to read them, or copy them off over SSH.</p>
+  </div>
+</section>
+
+<!-- ============================== Quick reference ============================== -->
+<section class="qr newpage">
+  <h2>Quick reference</h2>
+  <div class="qr-grid">
+    <div class="qr-box">
+      <h4>AirPlay: Mac, iPhone, iPad</h4>
+      <ol>
+        <li>Same network as the iMac.</li>
+        <li>Control Center → Screen Mirroring.</li>
+        <li>Choose <strong>iMac Display</strong>.</li>
+      </ol>
+      <p style="margin-top:5pt">Extra screen on a Mac: choose <em>Use As Separate Display</em>.</p>
+    </div>
+    <div class="qr-box">
+      <h4>Moonlight: Windows, Linux, Mac</h4>
+      <ol>
+        <li>Sunshine running on the computer.</li>
+        <li>First time: press its number on the iMac, then type the code in Sunshine's <strong>PIN</strong> tab.</li>
+        <li>After that, it connects by itself.</li>
+      </ol>
+      <p style="margin-top:5pt">Stop: <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Shift</kbd> <kbd>Q</kbd></p>
+    </div>
+    <div class="qr-box">
+      <h4>DVD</h4>
+      <ol>
+        <li>Slide the disc into the slot. It plays by itself.</li>
+        <li>Pause: <kbd>Space</kbd> or <span class="btn">▶❚❚</span>. Disc menu: <kbd>M</kbd> or <span class="btn">MENU</span>.</li>
+        <li>Stop: <kbd>Esc</kbd>. Eject: <kbd>⏏</kbd> or <kbd>E</kbd>.</li>
+      </ol>
+    </div>
+    <div class="qr-box">
+      <h4>Power</h4>
+      <table class="plain">
+        <tr><td>Turn off</td><td><kbd>P</kbd> then <kbd>P</kbd>, or a short press of the power button</td></tr>
+        <tr><td>Restart</td><td><kbd>P</kbd> then <kbd>R</kbd></td></tr>
+        <tr><td>Into macOS</td><td><kbd>P</kbd> then <kbd>O</kbd>, <kbd>Enter</kbd></td></tr>
+        <tr><td>If macOS starts</td><td>Hold <kbd>⌥ Option</kbd> at power-on and pick <strong>EFI Boot</strong></td></tr>
+      </table>
+    </div>
+    <div class="qr-box wide">
+      <h4>Keys on the standby screen, and the Apple Remote</h4>
+      <table class="plain">
+        <tr><td style="width:24%"><kbd>S</kbd> or <span class="btn">MENU</span></td><td>Settings</td>
+            <td style="width:24%"><kbd>↑</kbd> <kbd>↓</kbd></td><td>Brightness</td></tr>
+        <tr><td><kbd>D</kbd> or <span class="btn">▶❚❚</span></td><td>Play the DVD</td>
+            <td>Volume keys, <span class="btn">+</span> <span class="btn">−</span></td><td>Volume</td></tr>
+        <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Show or pair a Moonlight computer</td>
+            <td><kbd>M</kbd></td><td>Moonlight app</td></tr>
+        <tr><td><kbd>P</kbd></td><td>Power menu</td>
+            <td><kbd>⏏</kbd> or <kbd>E</kbd></td><td>Eject</td></tr>
+        <tr><td><kbd>Control</kbd> <kbd>Option</kbd> <kbd>fn</kbd> <kbd>F2</kbd></td><td colspan="3">Text screen for maintenance. Come back with <kbd>Control</kbd> <kbd>Option</kbd> <kbd>fn</kbd> <kbd>F1</kbd>.</td></tr>
+      </table>
+    </div>
+  </div>
+  <p class="fine" style="margin-top:16pt">ReScreen runs on Debian 13. AirPlay is received by UxPlay, and DVDs are played with VLC's
+  engine. Moonlight and Sunshine are free, open-source projects. AirPlay, Mac, iPhone, iPad and SuperDrive are trademarks
+  of their owners.</p>
+</section>
+
+</body>
+</html>

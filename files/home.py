@@ -1,0 +1,2460 @@
+#!/usr/bin/env python3
+"""ReScreen: the iMac's own screen, and the supervisor for everything it shows.
+
+Runs full screen inside the kiosk X session (see session.sh). It
+  * keeps UxPlay running, so any Mac, iPhone or iPad can AirPlay to the iMac,
+    and closes the AirPlay picture as soon as the device disconnects;
+  * finds computers running Sunshine and shows them with Moonlight;
+  * plays DVDs from the SuperDrive (or a USB DVD drive) with dvdplayer.py;
+  * shows the time, how to connect and the network while nothing is showing;
+  * has a first-start setup assistant and a settings screen (name, Wi-Fi, ...);
+  * works with the keyboard and with the Apple Remote;
+  * turns the panel off when idle and back on when a picture arrives.
+
+Set RESCREEN_DEMO=1 to run it with made-up data and no side effects
+(and RESCREEN_SETUP=1 to see the setup assistant).
+"""
+
+from __future__ import annotations
+
+import configparser
+import datetime
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dvdplayer  # noqa: E402  (drive, disc and volume helpers; VLC itself only loads in the player)
+
+CONF_PATH = Path(os.environ.get("RESCREEN_CONF", "/etc/rescreen.conf"))
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rescreen"
+SETUP_DONE = STATE_DIR / "setup-done"
+LIB_DIR = Path(__file__).resolve().parent
+MOONLIGHT_APP_ID = "com.moonlight_stream.Moonlight"
+MOONLIGHT = shlex.split(os.environ.get("RESCREEN_MOONLIGHT", f"flatpak run {MOONLIGHT_APP_ID}"))
+DEMO = os.environ.get("RESCREEN_DEMO") == "1"
+
+AIRPLAY_PORT = 7000      # fixed, because UxPlay is started with -p (legacy ports)
+AIRPLAY_GRACE = 1.0      # seconds without a connection before the AirPlay picture is closed
+SCAN_SECONDS = 4         # how often to look at the network and for Sunshine computers
+DRIVE_SECONDS = 2        # how often to look in the DVD drive
+HOST_LINGER = 15         # seconds a computer stays listed after it stops answering
+MACOS_GRUB_ENTRY = "rescreen-macos"
+SLEEP_CHOICES = [5, 10, 15, 30, 60, 0]
+
+# Colours. Text sits on frosted glass over a dark wallpaper.
+TEXT = "#ffffff"
+SOFT = "#e4e8f0"
+MUTED = "#aeb6c6"
+DIM = "#8790a4"
+ACCENT = "#5aaaff"
+GOOD = "#34d158"
+WARN = "#ffc83d"
+BAD = "#ff6b61"
+# Fills drawn over the picture: (red, green, blue, opacity 0-255)
+GLASS = (255, 255, 255, 30)
+KEYCAP = (255, 255, 255, 44)
+BADGE = (255, 255, 255, 40)
+BUTTON = (255, 255, 255, 30)
+GROUP = (255, 255, 255, 20)
+FIELD = (255, 255, 255, 26)
+SELECT = (10, 132, 255, 255)
+HUD = (24, 26, 34, 220)
+TRACK = (255, 255, 255, 60)
+FILL = (255, 255, 255, 240)
+# Without Pillow (python3-pil) everything is drawn flat, in these
+BG = "#0f1526"
+DIM_BG = "#0b0f1a"
+CARD = "#1b2236"
+EDGE = "#2c354b"
+PANEL = "#1e2331"
+SEPARATOR = "#3a4052"
+
+DEFAULTS = {
+    "display": {"name": "iMac Display", "sleep_after_minutes": "10", "clock": "12h"},
+    "airplay": {"enabled": "yes", "pin": "", "low_latency": "yes", "allow_takeover": "yes", "extra_args": ""},
+    "moonlight": {"enabled": "yes", "auto_connect": "yes", "app": "Desktop", "fps": "60",
+                  "bitrate_kbps": "", "audio_on_imac": "yes", "extra_args": ""},
+    "dvd": {"enabled": "yes", "auto_play": "yes"},
+    "macos": {"mode": "none"},
+}
+
+
+def log(msg: str) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def load_config(path: Path = CONF_PATH) -> configparser.ConfigParser:
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read_dict(DEFAULTS)
+    try:
+        cp.read(path, encoding="utf-8")
+    except configparser.Error as e:
+        log(f"Ignoring broken settings file {path}: {e}")
+    return cp
+
+
+def set_conf_text(text: str, section: str, key: str, value: str) -> str:
+    """Change one setting in the text of rescreen.conf, keeping comments and layout."""
+    value = " ".join(str(value).splitlines()).strip()
+    lines = text.splitlines()
+    current, sec_start, sec_end = None, -1, -1
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*\[(.+)\]\s*$", line)
+        if m:
+            if current == section:
+                sec_end = i
+            current = m.group(1).strip()
+            if current == section:
+                sec_start, sec_end = i, -1
+        elif current == section and re.match(rf"\s*{re.escape(key)}\s*[=:]", line):
+            lines[i] = f"{key} = {value}"
+            return "\n".join(lines) + "\n"
+    if sec_start < 0:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += [f"[{section}]", f"{key} = {value}"]
+        return "\n".join(lines) + "\n"
+    end = len(lines) if sec_end < 0 else sec_end
+    last = end - 1
+    while last > sec_start and not lines[last].strip():
+        last -= 1
+    lines.insert(last + 1, f"{key} = {value}")
+    return "\n".join(lines) + "\n"
+
+
+def save_setting(path: Path, section: str, key: str, value: str) -> None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    with open(path, "w", encoding="utf-8") as f:     # in place: the folder (/etc) isn't writable
+        f.write(set_conf_text(text, section, key, value))
+
+
+def sh(cmd: list[str], timeout: float = 5) -> tuple[int, str]:
+    """Run a command, returning (exit code, stdout). Never raises."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def sh_full(cmd: list[str], timeout: float = 5) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "it took too long"
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, "", str(e)
+
+
+# ---------------------------------------------------------------------------
+# Reading the system (pure parsers are kept separate so they can be tested)
+
+@dataclass(frozen=True)
+class Link:
+    kind: str      # network, direct, thunderbolt, wifi
+    ifname: str
+    address: str
+
+
+LINK_LABELS = {"network": "Ethernet", "direct": "Direct cable", "thunderbolt": "Thunderbolt cable", "wifi": "Wi-Fi"}
+
+
+def parse_links(ip_json: str) -> list[Link]:
+    """Turn `ip -j -4 addr show` output into the connections worth showing."""
+    try:
+        data = json.loads(ip_json or "[]")
+    except ValueError:
+        return []
+    links = []
+    for itf in data:
+        name = itf.get("ifname", "")
+        if name == "lo" or "UP" not in itf.get("flags", []):
+            continue
+        addrs = [a.get("local", "") for a in itf.get("addr_info", [])
+                 if a.get("family") == "inet" and a.get("local")]
+        routable = [a for a in addrs if not a.startswith("169.254.")]
+        for addr in routable or addrs:
+            if name.startswith("thunderbolt"):
+                kind = "thunderbolt"
+            elif name.startswith("wl"):
+                kind = "wifi"
+            elif addr.startswith("169.254."):
+                kind = "direct"
+            else:
+                kind = "network"
+            links.append(Link(kind, name, addr))
+    return links
+
+
+@dataclass(frozen=True)
+class Host:
+    name: str
+    address: str
+
+
+_AVAHI_ESCAPE = re.compile(r"\\(\d{3}|.)")
+
+
+def avahi_unescape(s: str) -> str:
+    return _AVAHI_ESCAPE.sub(lambda m: chr(int(m.group(1))) if len(m.group(1)) == 3 else m.group(1), s)
+
+
+def parse_avahi(text: str) -> dict[str, Host]:
+    """Parse `avahi-browse -prt _nvstream._tcp` output into {computer name: Host}."""
+    hosts: dict[str, Host] = {}
+    for line in text.splitlines():
+        f = line.split(";")
+        if len(f) < 9 or f[0] != "=":
+            continue
+        proto, name, addr = f[2], avahi_unescape(f[3]), f[7]
+        if proto == "IPv4":
+            hosts[name] = Host(name, addr)
+        elif name not in hosts and addr and not addr.lower().startswith("fe80"):
+            hosts[name] = Host(name, addr)
+    return hosts
+
+
+def parse_brightness(text: str) -> str:
+    """`brightnessctl -m` prints device,class,current,percent,max."""
+    parts = text.strip().splitlines()[0].split(",") if text.strip() else []
+    return parts[3] if len(parts) >= 5 else ""
+
+
+@dataclass(frozen=True)
+class WifiNet:
+    ssid: str
+    signal: int
+    secure: bool
+    in_use: bool
+    profile: str = ""       # a saved NetworkManager profile for it, if any
+
+
+def split_terse(line: str) -> list[str]:
+    """Split a line of `nmcli -t` output: fields are separated by ':', and
+    ':' and '\\' inside a field are escaped with a backslash."""
+    fields, cur, i = [], [], 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and i + 1 < len(line):
+            cur.append(line[i + 1])
+            i += 2
+            continue
+        if ch == ":":
+            fields.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    fields.append("".join(cur))
+    return fields
+
+
+def parse_nmcli_wifi(text: str) -> list[WifiNet]:
+    """Parse `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list`: one entry
+    per network name (the strongest), the connected one first, then by signal."""
+    best: dict[str, WifiNet] = {}
+    for line in text.splitlines():
+        f = split_terse(line)
+        if len(f) < 4 or not f[1]:
+            continue                       # hidden networks have no name
+        try:
+            sig = int(f[2])
+        except ValueError:
+            sig = 0
+        net = WifiNet(f[1], sig, f[3].strip() not in ("", "--"), f[0].strip() == "*")
+        old = best.get(net.ssid)
+        if old is None or (net.in_use and not old.in_use) or (net.in_use == old.in_use and net.signal > old.signal):
+            best[net.ssid] = net
+    return sorted(best.values(), key=lambda n: (not n.in_use, -n.signal, n.ssid.lower()))
+
+
+def signal_words(signal: int) -> str:
+    return "Strong" if signal >= 67 else "Good" if signal >= 45 else "Weak"
+
+
+def airplay_connected() -> bool:
+    rc, out = sh(["ss", "-Htn", "state", "established", f"( sport = :{AIRPLAY_PORT} )"])
+    return rc == 0 and bool(out.strip())
+
+
+def moonlight_installed() -> bool:
+    if "RESCREEN_MOONLIGHT" in os.environ:
+        return shutil.which(MOONLIGHT[0]) is not None
+    return shutil.which("flatpak") is not None and sh(["flatpak", "info", MOONLIGHT_APP_ID], timeout=30)[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# Commands for the streaming programs
+
+def uxplay_cmd(cfg: configparser.ConfigParser, width: int, height: int) -> list[str]:
+    a = cfg["airplay"]
+    cmd = ["uxplay", "-n", cfg["display"]["name"], "-nh", "-p", "-fs",
+           "-s", f"{width}x{height}@60", "-fps", "60",
+           # When a device goes away without saying so (asleep, out of range),
+           # notice after about 6 seconds and close its picture instead of
+           # leaving the last frame frozen on screen.
+           "-reset", "2", "-nofreeze"]
+    if a.getboolean("low_latency"):
+        cmd += ["-vsync", "no"]
+    if a.getboolean("allow_takeover"):
+        cmd += ["-nohold"]
+    pin = a.get("pin", "").strip()
+    if re.fullmatch(r"\d{4}", pin):
+        cmd += ["-pin", pin]
+    elif pin:
+        log(f"Ignoring AirPlay pin '{pin}': it must be 4 digits")
+    return cmd + shlex.split(a.get("extra_args", ""))
+
+
+# UxPlay titles its picture window with the AirPlay name. GStreamer's own
+# default titles are a fallback, in case a video sink doesn't take the name.
+AIRPLAY_WINDOW_TITLES = ("OpenGL renderer", "uxplay", "UxPlay")
+
+
+def ere_escape(text: str) -> str:
+    """Escape text for a POSIX extended regular expression (what xdotool uses)."""
+    return re.sub(r"([.\[\]{}()\\*+?^$|])", r"\\\1", text)
+
+
+def airplay_window_pattern(name: str) -> str:
+    return "^(" + "|".join(ere_escape(t) for t in (name, *AIRPLAY_WINDOW_TITLES)) + ")$"
+
+
+def parse_geometry(out: str) -> tuple[int, int, int, int] | None:
+    """Parse `xdotool getwindowgeometry --shell` into (x, y, width, height)."""
+    vals = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    try:
+        return int(vals["X"]), int(vals["Y"]), int(vals["WIDTH"]), int(vals["HEIGHT"])
+    except (KeyError, ValueError):
+        return None
+
+
+def moonlight_stream_cmd(cfg: configparser.ConfigParser, host: Host, width: int, height: int) -> list[str]:
+    m = cfg["moonlight"]
+    cmd = MOONLIGHT + ["stream", host.address, m.get("app", "Desktop") or "Desktop",
+                       "--display-mode", "fullscreen", "--resolution", f"{width}x{height}",
+                       "--fps", m.get("fps", "60") or "60",
+                       "--absolute-mouse", "--capture-system-keys", "fullscreen"]
+    cmd.append("--no-audio-on-host" if m.getboolean("audio_on_imac") else "--audio-on-host")
+    bitrate = m.get("bitrate_kbps", "").strip()
+    if bitrate.isdigit():
+        cmd += ["--bitrate", bitrate]
+    return cmd + shlex.split(m.get("extra_args", ""))
+
+
+def moonlight_pair_cmd(host: Host, pin: str) -> list[str]:
+    return MOONLIGHT + ["pair", host.address, "--pin", pin]
+
+
+# ---------------------------------------------------------------------------
+# Keys. The Apple Remote (hid_appleir) sends XF86MenuKB, XF86AudioPlay,
+# XF86AudioRaiseVolume / LowerVolume (+ -), XF86Back / XF86Forward (the side
+# buttons) and Return (the centre button of the aluminium remote).
+
+NAV_KEYS = {
+    "up": {"Up", "KP_Up", "XF86AudioRaiseVolume"},
+    "down": {"Down", "KP_Down", "XF86AudioLowerVolume"},
+    "left": {"Left", "KP_Left", "XF86Back", "XF86AudioPrev"},
+    "right": {"Right", "KP_Right", "XF86Forward", "XF86AudioNext"},
+    "select": {"Return", "KP_Enter", "space", "XF86AudioPlay", "XF86AudioPause"},
+    "back": {"Escape", "XF86MenuKB", "Menu"},
+}
+
+
+def nav_action(keysym: str) -> str:
+    """What a key does on a settings or setup page."""
+    for action, keys in NAV_KEYS.items():
+        if keysym in keys:
+            return action
+    return ""
+
+
+def standby_action(keysym: str) -> str:
+    """What a key does on the standby screen."""
+    k = keysym
+    if k in ("Up", "KP_Up", "XF86MonBrightnessUp"):
+        return "brightness+"
+    if k in ("Down", "KP_Down", "XF86MonBrightnessDown"):
+        return "brightness-"
+    if k == "XF86AudioRaiseVolume":
+        return "volume+"
+    if k == "XF86AudioLowerVolume":
+        return "volume-"
+    if k == "XF86AudioMute":
+        return "mute"
+    if len(k) == 1 and k in "123456789":
+        return f"host:{k}"
+    low = k.lower() if len(k) == 1 else k
+    if low == "m":
+        return "moonlight"
+    if low == "d" or k in ("XF86AudioPlay", "XF86AudioPause"):
+        return "dvd"
+    if k in ("Return", "KP_Enter"):
+        return "select"
+    if low == "s" or k in ("XF86MenuKB", "Menu"):
+        return "settings"
+    if low == "p" or k == "XF86PowerOff":
+        return "power"
+    if low == "e" or k == "XF86Eject":
+        return "eject"
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# What the screen shows (plain data, built by make_view and the pages)
+
+@dataclass
+class Line:
+    text: str
+    color: str = TEXT
+    size: int = 30
+    weight: str = "normal"
+    number: str = ""        # shown in a small badge to the left
+    indent: bool = False    # line up with text that follows a badge
+    gap: int = 18           # space below, in 1440p pixels
+
+
+@dataclass
+class CardView:
+    title: str
+    subtitle: str
+    icon: str
+    lines: list[Line]
+    status: str
+    status_color: str
+
+
+@dataclass
+class Row:
+    label: str
+    value: str = ""
+    chevron: bool = False   # opens another page
+
+
+@dataclass
+class Panel:
+    kind: str
+    title: str
+    lines: list[str] = field(default_factory=list)
+    rows: list[Row] = field(default_factory=list)
+    selected: int = 0
+    icon: str = ""
+    style: str = "buttons"  # buttons (a column of buttons) or list (settings rows)
+    big: str = ""           # a pairing code
+    entry: str | None = None  # text being typed
+    keys: list[tuple[str, str]] = field(default_factory=list)
+    note: str = ""
+    max_rows: int = 8
+
+
+@dataclass
+class DvdInfo:
+    drive: str              # Built-in SuperDrive, USB DVD drive
+    state: str              # none, open, busy, disc, audio, unknown, playing
+    title: str = ""
+    auto_play: bool = True
+
+
+@dataclass
+class View:
+    name: str
+    status: str
+    status_color: str
+    clock: str
+    date: str
+    cards: list[CardView]
+    footer: str
+    keys: list[tuple[str, str]]
+    panel: Panel | None = None
+    toast: str = ""
+    toast_level: float | None = None
+
+
+NAV_HINT = [("\u2191\u2193", "Choose"), ("Enter", "Select"), ("Esc", "Back")]
+REMOTE_HINT = "Apple Remote:  + \u2212 choose   \u00b7   centre or Play selects   \u00b7   MENU goes back"
+
+
+def format_clock(now: datetime.datetime, style: str) -> str:
+    if style.strip().lower() == "24h":
+        return f"{now.hour}:{now.minute:02d}"
+    h = now.hour % 12 or 12
+    return f"{h}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}"
+
+
+def network_text(links: list[Link], ssid: str, hostname: str) -> str:
+    if not links:
+        return "Not connected. Plug in an Ethernet cable, or press S to choose a Wi-Fi network."
+    parts = []
+    for link in links:
+        label = LINK_LABELS.get(link.kind, link.kind)
+        if link.kind == "wifi" and ssid:
+            label = f"Wi-Fi \u201c{ssid}\u201d"
+        parts.append(f"{label}  {link.address}")
+    return "   \u00b7   ".join(parts + [f"{hostname}.local"])
+
+
+def make_view(cfg: configparser.ConfigParser, *, now: datetime.datetime, links: list[Link],
+              hosts: list[Host], paired: set[str], streaming: str, airplay: str, moonlight: str,
+              hostname: str, dvd: DvdInfo | None = None, ssid: str = "", panel: Panel | None = None,
+              toast: str = "", toast_level: float | None = None) -> View:
+    """Build everything the standby screen shows.
+
+    airplay:   ready | live | starting | off | missing
+    moonlight: ok | missing | off | checking
+    streaming: name of the computer Moonlight is showing, or ""
+    dvd:       None when there's no DVD drive (or DVDs are turned off)
+    """
+    name = cfg["display"]["name"]
+
+    # AirPlay card
+    a_lines = [
+        Line("Open Control Center, then Screen Mirroring.", number="1"),
+        Line(f"Choose \u201c{name}\u201d.", number="2", gap=26),
+        Line("A Mac can also use it as an extra screen: choose \u201cUse As Separate Display\u201d.",
+             color=MUTED, size=26),
+    ]
+    pin = cfg["airplay"].get("pin", "").strip()
+    if re.fullmatch(r"\d{4}", pin) and airplay in ("ready", "live", "starting"):
+        a_lines.append(Line(f"Code  {pin}", color=ACCENT, size=40, weight="semibold"))
+    a_status = {
+        "ready": ("Ready", GOOD),
+        "live": ("Showing a screen", ACCENT),
+        "starting": ("Starting\u2026", WARN),
+        "off": ("Turned off in settings", DIM),
+        "missing": ("UxPlay isn't installed", BAD),
+    }.get(airplay, ("Starting\u2026", WARN))
+    cards = [CardView("AirPlay", "Mac, iPhone and iPad", "airplay", a_lines, *a_status)]
+
+    # Moonlight card
+    m_lines: list[Line] = []
+    if moonlight == "ok":
+        if hosts:
+            m_lines.append(Line("Run Sunshine on the computer, then press its number.", gap=26))
+        for i, host in enumerate(hosts[:3], start=1):
+            m_lines.append(Line(host.name, weight="semibold", number=str(i), gap=2))
+            if host.name == streaming:
+                hint = "Showing now"
+            elif host.name in paired:
+                hint = "Paired. Connects by itself" if cfg["moonlight"].getboolean("auto_connect") \
+                    else f"Paired. Press {i} to show it"
+            else:
+                hint = f"Press {i} to pair"
+            m_lines.append(Line(hint, color=MUTED, size=26, indent=True))
+        if len(hosts) > 3:
+            m_lines.append(Line(f"and {len(hosts) - 3} more (keys 4\u2013{min(len(hosts), 9)})",
+                                color=MUTED, size=26))
+        if not hosts:
+            m_lines += [Line("Run Sunshine on the computer you want to show.", gap=26),
+                        Line("Use the same network, or connect an Ethernet cable straight to this iMac.",
+                             color=MUTED, size=26)]
+    if moonlight == "missing":
+        m_status = ("Moonlight isn't installed", BAD)
+    elif moonlight == "off":
+        m_status = ("Turned off in settings", DIM)
+    elif moonlight == "checking":
+        m_status = ("Starting\u2026", WARN)
+    elif streaming:
+        m_status = (f"Showing {streaming}", ACCENT)
+    elif hosts:
+        m_status = (f"{len(hosts)} computer{'s' if len(hosts) != 1 else ''} found", GOOD)
+    else:
+        m_status = ("Looking for computers\u2026", DIM)
+    cards.append(CardView("Moonlight", "Windows, Linux and Mac", "moonlight", m_lines, *m_status))
+
+    # DVD card
+    if dvd is not None:
+        slot = "Slide a DVD into the slot." if dvd.drive == "Built-in SuperDrive" else "Put a DVD in the drive."
+        if dvd.state == "playing":
+            d_lines = [Line("Playing now.")]
+            d_status = ("Playing", ACCENT)
+        elif dvd.state == "disc":
+            d_lines = [Line(f"\u201c{dvd.title}\u201d" if dvd.title else "A disc is in the drive.",
+                            size=34, weight="semibold", gap=22),
+                       Line("Press D, or Play on the Apple Remote.", number="\u25b6"),
+                       Line("Press the Eject key to take it out.", color=MUTED, size=26)]
+            d_status = ("Ready to play", GOOD)
+        elif dvd.state == "audio":
+            d_lines = [Line("That's a music CD. ReScreen plays DVD films."),
+                       Line("Press the Eject key to take it out.", color=MUTED, size=26)]
+            d_status = ("Music CD", WARN)
+        elif dvd.state == "busy":
+            d_lines = [Line("Reading the disc\u2026")]
+            d_status = ("Reading the disc\u2026", WARN)
+        else:
+            d_lines = [Line(slot, number="1"),
+                       Line("It plays by itself." if dvd.auto_play
+                            else "Press D, or Play on the Apple Remote.", number="2", gap=26),
+                       Line("MENU on the remote shows the disc's menu.", color=MUTED, size=26)]
+            d_status = (("Can't read the drive", WARN) if dvd.state == "unknown" else ("No disc", DIM))
+        cards.append(CardView("DVD", dvd.drive, "dvd", d_lines, *d_status))
+
+    # Header status
+    if streaming:
+        status = (f"Showing {streaming}", ACCENT)
+    elif airplay == "live":
+        status = ("Showing AirPlay", ACCENT)
+    elif dvd is not None and dvd.state == "playing":
+        status = ("Playing a DVD", ACCENT)
+    elif not links:
+        status = ("Not connected to a network", WARN)
+    else:
+        status = ("Ready", GOOD)
+
+    keys = [("S", "Settings"), ("M", "Moonlight"), ("\u2191\u2193", "Brightness"), ("P", "Power")]
+    return View(name=name, status=status[0], status_color=status[1],
+                clock=format_clock(now, cfg["display"].get("clock", "12h")),
+                date=f"{now:%A}, {now:%B} {now.day}", cards=cards,
+                footer=network_text(links, ssid, hostname), keys=keys,
+                panel=panel, toast=toast, toast_level=toast_level)
+
+
+# -- settings ---------------------------------------------------------------
+
+def on_off(v: bool) -> str:
+    return "On" if v else "Off"
+
+
+def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool) -> list[tuple[str, Row]]:
+    """The rows of the settings page, as (id, Row)."""
+    d, a, m = cfg["display"], cfg["airplay"], cfg["moonlight"]
+    pin = a.get("pin", "").strip()
+    try:
+        mins = int(float(d.get("sleep_after_minutes", "10")))
+    except ValueError:
+        mins = 10
+    items = [
+        ("name", Row("Display name", d["name"], True)),
+        ("wifi", Row("Wi-Fi", ssid or "Not connected", True)),
+        ("pin", Row("AirPlay code", f"Code {pin}" if re.fullmatch(r"\d{4}", pin) else "Off")),
+        ("latency", Row("AirPlay picture", "Lowest delay" if a.getboolean("low_latency") else "Smoothest")),
+        ("sleep", Row("Turn screen off", f"After {mins} minutes" if mins else "Never")),
+        ("clock", Row("Clock", "24-hour" if d.get("clock", "12h").strip().lower() == "24h" else "12-hour")),
+    ]
+    if m.getboolean("enabled"):
+        items += [("auto_connect", Row("Moonlight: connect by itself", on_off(m.getboolean("auto_connect")))),
+                  ("moon_sound", Row("Moonlight sound", "iMac speakers" if m.getboolean("audio_on_imac")
+                                     else "The computer"))]
+    if has_dvd:
+        items.append(("dvd_auto", Row("Play DVDs when inserted", on_off(cfg["dvd"].getboolean("auto_play")))))
+    items += [("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
+    return items
+
+
+CYCLING = {"pin", "latency", "sleep", "clock", "auto_connect", "moon_sound", "dvd_auto"}
+
+
+def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
+                  rng: random.Random | None = None) -> tuple[str, str, str] | None:
+    """The (section, key, new value) for changing a setting by one step (+1 or -1)."""
+    def yn(section, key):
+        return (section, key, "no" if cfg[section].getboolean(key) else "yes")
+    if item == "pin":
+        if re.fullmatch(r"\d{4}", cfg["airplay"].get("pin", "").strip()):
+            return ("airplay", "pin", "")
+        return ("airplay", "pin", f"{(rng or random.SystemRandom()).randrange(10000):04d}")
+    if item == "latency":
+        return yn("airplay", "low_latency")
+    if item == "sleep":
+        try:
+            cur = int(float(cfg["display"].get("sleep_after_minutes", "10")))
+        except ValueError:
+            cur = 10
+        i = SLEEP_CHOICES.index(cur) if cur in SLEEP_CHOICES else 1
+        return ("display", "sleep_after_minutes", str(SLEEP_CHOICES[(i + step) % len(SLEEP_CHOICES)]))
+    if item == "clock":
+        return ("display", "clock", "12h" if cfg["display"].get("clock", "12h").strip().lower() == "24h" else "24h")
+    if item == "auto_connect":
+        return yn("moonlight", "auto_connect")
+    if item == "moon_sound":
+        return yn("moonlight", "audio_on_imac")
+    if item == "dvd_auto":
+        return yn("dvd", "auto_play")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Pictures made with Pillow: the wallpaper, frosted glass and the icons.
+
+def hex_rgb(color: str) -> tuple[int, int, int]:
+    c = color.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def flatten(rgba: tuple[int, int, int, int], over: str = "#1a2031") -> str:
+    """The solid colour a see-through fill looks like over a dark background."""
+    r, g, b, a = rgba
+    br, bg, bb = hex_rgb(over)
+    k = a / 255
+    return "#%02x%02x%02x" % (round(r * k + br * (1 - k)), round(g * k + bg * (1 - k)), round(b * k + bb * (1 - k)))
+
+
+ICON_COLORS = {
+    "airplay": ((92, 176, 255), (12, 104, 245)),
+    "moonlight": ((150, 128, 255), (84, 58, 214)),
+    "dvd": ((255, 176, 64), (255, 84, 70)),
+    "settings": ((158, 162, 176), (92, 96, 110)),
+    "wifi": ((88, 186, 255), (16, 112, 240)),
+    "power": ((255, 120, 110), (214, 48, 60)),
+    "rescreen": ((96, 208, 255), (44, 116, 240)),
+    "pair": ((150, 128, 255), (84, 58, 214)),
+    "message": ((158, 162, 176), (92, 96, 110)),
+}
+
+
+class Art:
+    """Draws with Pillow. Slow-ish on a 2011 iMac, so the Painter caches every picture."""
+
+    SMALL = (192, 108)                 # the wallpaper is made this size, then enlarged
+    BASE = (8, 12, 28)
+    BLOBS = [                          # (x, y, radius, colour), in fractions of the screen
+        (0.08, 0.05, 0.55, (34, 74, 196)),
+        (0.95, 0.12, 0.50, (104, 50, 172)),
+        (0.80, 1.02, 0.60, (12, 102, 138)),
+        (0.12, 1.00, 0.48, (120, 40, 104)),
+        (0.52, 0.52, 0.34, (34, 82, 190)),
+    ]
+
+    def __init__(self, width: int, height: int):
+        from PIL import Image, ImageChops, ImageDraw, ImageFilter
+        self.Image, self.ImageChops, self.ImageDraw, self.ImageFilter = Image, ImageChops, ImageDraw, ImageFilter
+        self.LANCZOS = Image.Resampling.LANCZOS
+        self.BICUBIC = Image.Resampling.BICUBIC
+        self.W, self.H = width, height
+        self._wall = None
+        self._dim = None
+
+    # -- wallpaper ------------------------------------------------------------
+
+    def _field(self, blur: float, darken: float):
+        Image, ImageDraw, ImageFilter = self.Image, self.ImageDraw, self.ImageFilter
+        w, h = self.SMALL
+        img = Image.new("RGB", (w, h), self.BASE)
+        for x, y, r, col in self.BLOBS:
+            rr = r * w
+            mask = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(mask).ellipse([x * w - rr, y * h - rr * 0.8, x * w + rr, y * h + rr * 0.8], fill=165)
+            img = Image.composite(Image.new("RGB", (w, h), col), img, mask.filter(ImageFilter.GaussianBlur(rr * 0.42)))
+        img = img.filter(ImageFilter.GaussianBlur(blur))
+        # Darker at the edges, so white text stays easy to read
+        vignette = Image.radial_gradient("L").resize((w, h), self.BICUBIC).point(lambda v: round(min(255, v) * 0.62))
+        img = Image.composite(Image.new("RGB", (w, h), (0, 0, 0)), img, vignette)
+        if darken:
+            img = Image.blend(img, Image.new("RGB", (w, h), (4, 6, 12)), darken)
+        return img
+
+    def _enlarge(self, small):
+        big = small.resize((self.W, self.H), self.BICUBIC)
+        noise = self.Image.effect_noise((self.W, self.H), 3.5)        # hides colour banding
+        return self.ImageChops.add(big, self.Image.merge("RGB", (noise, noise, noise)), 1.0, -128)
+
+    def wallpaper(self):
+        if self._wall is None:
+            self._wall = self._enlarge(self._field(blur=6, darken=0))
+        return self._wall
+
+    def dimmed(self):
+        """The wallpaper behind settings and setup pages: blurred further and darker."""
+        if self._dim is None:
+            self._dim = self._enlarge(self._field(blur=12, darken=0.45))
+        return self._dim
+
+    # -- shapes ---------------------------------------------------------------
+
+    def round_mask(self, w: int, h: int, r: float, k: int = 4):
+        """A smooth-edged rounded rectangle. Only the corners need smoothing:
+        one is drawn k times larger, shrunk, and mirrored into the others."""
+        Image = self.Image
+        r = int(round(max(0, min(r, w / 2, h / 2))))
+        m = Image.new("L", (w, h), 255)
+        if r == 0:
+            return m
+        big = Image.new("L", (r * k, r * k), 0)
+        self.ImageDraw.Draw(big).pieslice([0, 0, 2 * r * k - 1, 2 * r * k - 1], 180, 270, fill=255)
+        corner = big.resize((r, r), self.LANCZOS)
+        T = Image.Transpose
+        m.paste(corner, (0, 0))
+        m.paste(corner.transpose(T.FLIP_LEFT_RIGHT), (w - r, 0))
+        m.paste(corner.transpose(T.FLIP_TOP_BOTTOM), (0, h - r))
+        m.paste(corner.transpose(T.ROTATE_180), (w - r, h - r))
+        return m
+
+    def ring_mask(self, w: int, h: int, r: float, b: int):
+        outer = self.round_mask(w, h, r)
+        inner = self.Image.new("L", (w, h), 0)
+        if w > 2 * b and h > 2 * b:
+            inner.paste(self.round_mask(w - 2 * b, h - 2 * b, max(0, r - b)), (b, b))
+        return self.ImageChops.subtract(outer, inner)
+
+    def _shadows(self, img, boxes, r: float, offset: float, blur: float, strength: float) -> None:
+        k = 4
+        m = self.Image.new("L", (img.width // k, img.height // k), 0)
+        d = self.ImageDraw.Draw(m)
+        for x1, y1, x2, y2 in boxes:
+            d.rounded_rectangle([x1 / k, (y1 + offset) / k, x2 / k, (y2 + offset) / k], radius=r / k, fill=255)
+        m = m.filter(self.ImageFilter.GaussianBlur(blur / k)).resize(img.size, self.BICUBIC)
+        img.paste((0, 0, 0), (0, 0, img.width, img.height), m.point(lambda v: round(v * strength)))
+
+    def _glass(self, img, src, box, r: float, tint=(255, 255, 255), top=0.15, bottom=0.08, border=0.20):
+        """Frosted glass: the picture behind, lightened (more at the top), with a fine light edge."""
+        Image = self.Image
+        x1, y1, x2, y2 = box
+        w, h = x2 - x1, y2 - y1
+        region = src.crop(box)
+        flat = Image.new("RGB", (w, h), tint)
+        grad = Image.linear_gradient("L").resize((w, h), self.BICUBIC)
+        glass = Image.composite(Image.blend(region, flat, bottom), Image.blend(region, flat, top), grad)
+        img.paste(glass, (x1, y1), self.round_mask(w, h, r))
+        ring = self.ring_mask(w, h, r, max(1, round(r / 20)))
+        img.paste(Image.new("RGB", (w, h), (255, 255, 255)), (x1, y1), ring.point(lambda v: round(v * border)))
+
+    def icon(self, kind: str, size: int):
+        """An app-style icon: a rounded square with a colour gradient and a white symbol."""
+        Image, ImageDraw = self.Image, self.ImageDraw
+        k = 4
+        S = size * k
+        top, bottom = ICON_COLORS.get(kind, ICON_COLORS["message"])
+        grad = Image.linear_gradient("L").resize((S, S))
+        tile = Image.composite(Image.new("RGB", (S, S), bottom), Image.new("RGB", (S, S), top), grad)
+        g = Image.new("L", (S, S), 0)
+        d = ImageDraw.Draw(g)
+
+        def box(x1, y1, x2, y2):
+            return [x1 * S, y1 * S, x2 * S, y2 * S]
+
+        if kind == "airplay":
+            d.rounded_rectangle(box(0.17, 0.20, 0.83, 0.67), radius=0.07 * S, outline=255, width=round(0.065 * S))
+            d.polygon([(0.5 * S, 0.47 * S), (0.24 * S, 0.86 * S), (0.76 * S, 0.86 * S)], fill=0)
+            d.polygon([(0.5 * S, 0.54 * S), (0.32 * S, 0.80 * S), (0.68 * S, 0.80 * S)], fill=255)
+        elif kind in ("moonlight", "pair"):
+            d.ellipse(box(0.20, 0.20, 0.80, 0.80), fill=255)
+            d.ellipse(box(0.36, 0.08, 0.92, 0.64), fill=0)
+        elif kind == "dvd":
+            d.ellipse(box(0.17, 0.17, 0.83, 0.83), fill=255)
+            d.ellipse(box(0.36, 0.36, 0.64, 0.64), fill=150)
+            d.ellipse(box(0.435, 0.435, 0.565, 0.565), fill=0)
+        elif kind == "wifi":
+            for i, r in enumerate((0.36, 0.25, 0.14)):
+                d.arc(box(0.5 - r, 0.66 - r, 0.5 + r, 0.66 + r), 225, 315, fill=255, width=round(0.065 * S))
+            d.ellipse(box(0.455, 0.615, 0.545, 0.705), fill=255)
+        elif kind == "power":
+            d.arc(box(0.24, 0.26, 0.76, 0.78), 300, 240, fill=255, width=round(0.07 * S))
+            d.rounded_rectangle(box(0.465, 0.17, 0.535, 0.50), radius=0.035 * S, fill=255)
+        elif kind == "settings":
+            import math
+            cx = cy = 0.5 * S
+            for i in range(8):
+                a = math.radians(i * 45)
+                ca, sa = math.cos(a), math.sin(a)
+                pts = []
+                for along, across in ((0.18, -0.06), (0.35, -0.05), (0.35, 0.05), (0.18, 0.06)):
+                    pts.append((cx + (ca * along - sa * across) * S, cy + (sa * along + ca * across) * S))
+                d.polygon(pts, fill=255)
+            d.ellipse(box(0.22, 0.22, 0.78, 0.78), fill=255)
+            d.ellipse(box(0.39, 0.39, 0.61, 0.61), fill=0)
+        elif kind == "rescreen":
+            d.rounded_rectangle(box(0.15, 0.18, 0.85, 0.66), radius=0.06 * S, fill=255)
+            d.rectangle(box(0.21, 0.24, 0.79, 0.56), fill=0)
+            d.polygon([(0.43 * S, 0.66 * S), (0.57 * S, 0.66 * S), (0.60 * S, 0.80 * S), (0.40 * S, 0.80 * S)],
+                      fill=255)
+            d.rounded_rectangle(box(0.32, 0.79, 0.68, 0.84), radius=0.02 * S, fill=255)
+        else:                                      # message: an exclamation mark in a circle
+            d.ellipse(box(0.2, 0.2, 0.8, 0.8), outline=255, width=round(0.065 * S))
+            d.rounded_rectangle(box(0.465, 0.32, 0.535, 0.56), radius=0.03 * S, fill=255)
+            d.ellipse(box(0.46, 0.61, 0.54, 0.69), fill=255)
+        white = Image.new("RGB", (S, S), (255, 255, 255))
+        tile = Image.composite(white, tile, g)
+        out = tile.convert("RGBA")
+        mask = Image.new("L", (S, S), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=0.225 * S, fill=255)
+        out.putalpha(mask)
+        return out.resize((size, size), self.LANCZOS)
+
+    # -- what the Painter asks for --------------------------------------------
+
+    def standby(self, boxes, r: float, icons):
+        """Wallpaper with frosted cards (and their icons) on it."""
+        img = self.wallpaper().copy()
+        src = img.copy()
+        self._shadows(img, boxes, r, offset=r * 0.5, blur=r * 1.3, strength=0.45)
+        for box in boxes:
+            self._glass(img, src, box, r)
+        for x, y, size, kind in icons:
+            ic = self.icon(kind, size)
+            img.paste(ic, (x, y), ic)
+        return img
+
+    def panel(self, box, r: float):
+        """A page's frosted panel with its shadow, as a see-through image
+        (margin pixels bigger than box on every side)."""
+        Image = self.Image
+        x1, y1, x2, y2 = box
+        w, h = x2 - x1, y2 - y1
+        m = self.panel_margin(r)
+        out = Image.new("RGBA", (w + 2 * m, h + 2 * m), (0, 0, 0, 0))
+        sh = Image.new("L", out.size, 0)
+        self.ImageDraw.Draw(sh).rounded_rectangle([m, m + r * 0.4, m + w, m + h + r * 0.4], radius=r, fill=255)
+        out.putalpha(sh.filter(self.ImageFilter.GaussianBlur(m / 2.6)).point(lambda v: round(v * 0.55)))
+        region = self.dimmed().crop(box)
+        region = Image.blend(region, Image.new("RGB", (w, h), (40, 44, 58)), 0.55)
+        grad = Image.linear_gradient("L").resize((w, h), self.BICUBIC)
+        white = Image.new("RGB", (w, h), (255, 255, 255))
+        region = Image.composite(Image.blend(region, white, 0.02), Image.blend(region, white, 0.07), grad)
+        out.paste(region, (m, m), self.round_mask(w, h, r))
+        ring = self.ring_mask(w, h, r, max(1, round(r / 22)))
+        edge = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+        layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+        layer.paste(edge, (m, m), ring.point(lambda v: round(v * 0.16)))
+        return Image.alpha_composite(out, layer)
+
+    @staticmethod
+    def panel_margin(r: float) -> int:
+        return round(r * 1.8)
+
+    def pill(self, w: int, h: int, r: int, rgba):
+        mask = self.round_mask(w, h, r).point(lambda v: v * rgba[3] // 255)
+        out = self.Image.new("RGBA", (w, h), tuple(rgba[:3]) + (0,))
+        out.putalpha(mask)
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Drawing (works on a Tk canvas, or anything with the same create_*/bbox API)
+
+def font_table(available: Callable[[str], bool]) -> dict[str, tuple[str, str]]:
+    """Map each weight name to a (font family, Tk weight). Inter comes as one
+    family per weight ("Inter Light", "Inter SemiBold", ...)."""
+    if available("Inter"):
+        return {
+            "light": ("Inter Light", "normal") if available("Inter Light") else ("Inter", "normal"),
+            "normal": ("Inter", "normal"),
+            "medium": ("Inter Medium", "normal") if available("Inter Medium") else ("Inter", "normal"),
+            "semibold": ("Inter SemiBold", "normal") if available("Inter SemiBold") else ("Inter", "bold"),
+            "bold": ("Inter", "bold"),
+        }
+    fam = "DejaVu Sans" if available("DejaVu Sans") else "TkDefaultFont"
+    return {"light": (fam, "normal"), "normal": (fam, "normal"), "medium": (fam, "normal"),
+            "semibold": (fam, "bold"), "bold": (fam, "bold")}
+
+
+class Painter:
+    def __init__(self, canvas, width: int, height: int, fonts: dict[str, tuple[str, str]], measure,
+                 art: Art | None = None, to_image: Callable | None = None):
+        self.c = canvas
+        self.W, self.H = width, height
+        self.fonts = fonts
+        self.measure = measure          # measure(text, font) -> width in pixels
+        self.art = art if to_image else None
+        self.to_image = to_image        # Pillow image -> something canvas.create_image takes
+        self.s = min(width / 2560, height / 1440)
+        self.small: dict = {}
+        self.big: dict = {}
+
+    def p(self, v: float) -> int:
+        return round(v * self.s)
+
+    def font(self, size: float, weight: str = "normal"):
+        family, w = self.fonts.get(weight) or self.fonts["normal"]
+        return (family, -max(9, round(size * self.s)), w)
+
+    def text(self, x, y, text, size=30, color=TEXT, weight="normal", anchor="nw", width=0, **kw):
+        opts = dict(text=text, fill=color, font=self.font(size, weight), anchor=anchor, **kw)
+        if width:
+            opts["width"] = max(1, round(width))
+        return self.c.create_text(round(x), round(y), **opts)
+
+    def bottom(self, item) -> int:
+        return self.c.bbox(item)[3]
+
+    def round_rect(self, x1, y1, x2, y2, r, **kw):
+        x1, y1, x2, y2, r = (round(v) for v in (x1, y1, x2, y2, r))
+        pts = [x1 + r, y1, x1 + r, y1, x2 - r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y1 + r,
+               x2, y2 - r, x2, y2 - r, x2, y2, x2 - r, y2, x2 - r, y2, x1 + r, y2, x1 + r, y2,
+               x1, y2, x1, y2 - r, x1, y2 - r, x1, y1 + r, x1, y1 + r, x1, y1]
+        return self.c.create_polygon(pts, smooth=True, **kw)
+
+    def picture(self, key, make, big: bool = False):
+        cache = self.big if big else self.small
+        if key not in cache:
+            cache[key] = self.to_image(make())
+        return cache[key]
+
+    def image(self, x, y, key, make, anchor="nw", big=False, **kw):
+        return self.c.create_image(round(x), round(y), image=self.picture(key, make, big), anchor=anchor, **kw)
+
+    def pill(self, x1, y1, x2, y2, r, rgba, **kw):
+        """A rounded, possibly see-through, shape."""
+        x1, y1 = round(x1), round(y1)
+        w, h = max(1, round(x2) - x1), max(1, round(y2) - y1)
+        r = max(0, min(round(r), w // 2, h // 2))
+        if self.art:
+            return self.image(x1, y1, ("pill", w, h, r, rgba), lambda: self.art.pill(w, h, r, rgba), **kw)
+        if r * 2 >= min(w, h) and w == h:
+            return self.c.create_oval(x1, y1, x1 + w, y1 + h, fill=flatten(rgba), outline="", **kw)
+        return self.round_rect(x1, y1, x1 + w, y1 + h, r, fill=flatten(rgba), outline="", **kw)
+
+    def dot(self, x, y, r, color: str, **kw):
+        return self.pill(x - r, y - r, x + r, y + r, r, hex_rgb(color) + (255,), **kw)
+
+    def icon(self, x, y, size, kind, **kw):
+        if self.art:
+            return self.image(x, y, ("icon", kind, size), lambda: self.art.icon(kind, size), **kw)
+        top, bottom = ICON_COLORS.get(kind, ICON_COLORS["message"])
+        return self.round_rect(x, y, x + size, y + size, size * 0.225, fill="#%02x%02x%02x" % bottom,
+                               outline="", **kw)
+
+    # -- whole screens --------------------------------------------------------
+
+    def draw(self, v: View) -> None:
+        self.c.delete("all")
+        if len(self.small) > 150:
+            self.small.clear()
+        if len(self.big) > 3:
+            self.big.clear()
+        if v.panel is not None:
+            self.page(v.panel)
+        else:
+            self.standby(v)
+        if v.toast:
+            self.toast(v.toast, v.toast_level)
+
+    def black(self) -> None:
+        """Nothing but black, behind an AirPlay picture that doesn't cover the whole screen."""
+        self.c.delete("all")
+        self.c.create_rectangle(0, 0, self.W, self.H, fill="#000000", outline="")
+
+    def card_boxes(self, n: int) -> list[tuple[int, int, int, int]]:
+        p = self.p
+        top, bottom = p(586), p(1252)
+        gap = p(44)
+        avail = self.W - 2 * p(140)
+        cw = min(p(760), (avail - gap * (n - 1)) / n) if n else 0
+        x = (self.W - (cw * n + gap * (n - 1))) / 2
+        return [(round(x + i * (cw + gap)), top, round(x + i * (cw + gap) + cw), bottom) for i in range(n)]
+
+    def standby(self, v: View) -> None:
+        p, W = self.p, self.W
+        boxes = self.card_boxes(len(v.cards))
+        pad, icon_px, radius = p(50), p(84), p(34)
+        icons = [(b[0] + pad, b[1] + pad, icon_px, c.icon) for b, c in zip(boxes, v.cards)]
+        if self.art:
+            self.image(0, 0, ("standby", tuple(boxes), tuple(icons)),
+                       lambda: self.art.standby(boxes, radius, icons), big=True)
+        else:
+            self.c.create_rectangle(0, 0, W, self.H, fill=BG, outline="")
+            for b in boxes:
+                self.round_rect(*b, radius, fill=CARD, outline=EDGE, width=max(1, p(2)))
+            for x, y, size, kind in icons:
+                self.icon(x, y, size, kind)
+
+        cx = W / 2
+        self.text(cx, p(148), v.date, 38, SOFT, "medium", anchor="n")
+        self.text(cx, p(190), v.clock, 200, TEXT, "light", anchor="n")
+        self.status_capsule(cx, p(488), v)
+        for b, card in zip(boxes, v.cards):
+            self.card(b, card, pad, icon_px)
+        y = p(1352)
+        self.text(p(140), y, v.footer, 25, MUTED, anchor="w")
+        self.key_hints(v.keys, y, right=W - p(140))
+
+    def status_capsule(self, cx, cy, v: View) -> None:
+        p = self.p
+        name_font, stat_font = self.font(30, "semibold"), self.font(30)
+        r = p(9)
+        nw, sw = self.measure(v.name, name_font), self.measure(v.status, stat_font)
+        w = p(34) + 2 * r + p(16) + nw + p(22) + sw + p(34)
+        h = p(68)
+        x1 = cx - w / 2
+        self.pill(x1, cy - h / 2, x1 + w, cy + h / 2, h / 2, GLASS)
+        x = x1 + p(34)
+        self.dot(x + r, cy, r, v.status_color)
+        x += 2 * r + p(16)
+        self.text(x, cy, v.name, 30, TEXT, "semibold", anchor="w")
+        self.text(x + nw + p(22), cy, v.status, 30, MUTED, anchor="w")
+
+    def card(self, box, card: CardView, pad: int, icon_px: int) -> None:
+        p = self.p
+        x1, y1, x2, y2 = box
+        tx = x1 + pad + icon_px + p(26)
+        mid = y1 + pad + icon_px / 2
+        self.text(tx, mid + p(4), card.title, 44, TEXT, "semibold", anchor="sw")
+        self.text(tx, mid + p(8), card.subtitle, 26, MUTED, anchor="nw", width=x2 - pad - tx)
+        x, inner = x1 + pad, (x2 - x1) - 2 * pad
+        y = y1 + pad + icon_px + p(42)
+        badge = p(46)
+        indent = badge + p(20)
+        for ln in card.lines:
+            if ln.number:
+                self.pill(x, y, x + badge, y + badge, p(12), BADGE)
+                self.text(x + badge / 2, y + badge / 2, ln.number, 23, TEXT, "semibold", anchor="center")
+                t = self.text(x + indent, y + p(5), ln.text, ln.size, ln.color, ln.weight, width=inner - indent)
+                y = max(self.bottom(t), y + badge) + p(ln.gap)
+            else:
+                lx = x + (indent if ln.indent else 0)
+                t = self.text(lx, y, ln.text, ln.size, ln.color, ln.weight, width=inner - (lx - x))
+                y = self.bottom(t) + p(ln.gap)
+        sy = y2 - pad - p(12)
+        self.dot(x + p(9), sy, p(9), card.status_color)
+        self.text(x + p(30), sy, card.status, 28, TEXT, "medium", anchor="w")
+
+    def key_hints(self, keys, y, right=None, center=None, **kw) -> None:
+        """Keycaps with labels, e.g. [S] Settings, lined up to the right or centred."""
+        p = self.p
+        kf, lf = self.font(23, "semibold"), self.font(25)
+        parts = []
+        for key, label in keys:
+            kw_ = max(p(44), self.measure(key, kf) + p(26))
+            parts.append((key, label, kw_, self.measure(label, lf)))
+        gap_in, gap_out = p(12), p(38)
+        total = sum(k + gap_in + lw for _, _, k, lw in parts) + gap_out * (len(parts) - 1)
+        x = (right - total) if right is not None else (center - total / 2)
+        for key, label, kw_, lw in parts:
+            self.pill(x, y - p(22), x + kw_, y + p(22), p(10), KEYCAP, **kw)
+            self.text(x + kw_ / 2, y, key, 23, TEXT, "semibold", anchor="center", **kw)
+            self.text(x + kw_ + gap_in, y, label, 25, MUTED, anchor="w", **kw)
+            x += kw_ + gap_in + lw + gap_out
+
+    def toast(self, text: str, level: float | None) -> None:
+        p = self.p
+        w = max(p(520), self.measure(text, self.font(32, "semibold")) + p(110))
+        h = p(150) if level is not None else p(104)
+        x1, y1 = (self.W - w) / 2, self.H - p(470)
+        self.pill(x1, y1, x1 + w, y1 + h, p(30), HUD)
+        if level is None:
+            self.text(self.W / 2, y1 + h / 2, text, 32, TEXT, "semibold", anchor="center")
+            return
+        self.text(self.W / 2, y1 + p(50), text, 32, TEXT, "semibold", anchor="center")
+        bx1, bx2, by = x1 + p(56), x1 + w - p(56), y1 + p(100)
+        self.pill(bx1, by, bx2, by + p(12), p(6), TRACK)
+        fill_w = (bx2 - bx1) * max(0.0, min(1.0, level))
+        if fill_w >= p(12):
+            self.pill(bx1, by, bx1 + fill_w, by + p(12), p(6), FILL)
+
+    # -- pages (settings, setup, messages) --------------------------------------
+
+    def page(self, pn: Panel) -> None:
+        c, p, W, H = self.c, self.p, self.W, self.H
+        if self.art:
+            self.image(0, 0, ("dim",), self.art.dimmed, big=True)
+        else:
+            c.create_rectangle(0, 0, W, H, fill=DIM_BG, outline="")
+        pw = p(1180 if pn.style == "list" else 1040)
+        pad = p(64)
+        x1 = (W - pw) / 2
+        inner = pw - 2 * pad
+        cx = W / 2
+        items = []
+        y = pad
+        if pn.icon:
+            s = p(112)
+            items.append(self.icon(cx - s / 2, y, s, pn.icon, tags="pn"))
+            y += s + p(30)
+        t = self.text(cx, y, pn.title, 46, TEXT, "semibold", anchor="n", width=inner, justify="center", tags="pn")
+        items.append(t)
+        y = self.bottom(t) + p(18)
+        for line in pn.lines:
+            if not line:
+                y += p(14)
+                continue
+            t = self.text(cx, y, line, 29, MUTED, anchor="n", width=inner, justify="center", tags="pn")
+            y = self.bottom(t) + p(12)
+        if pn.big:
+            y += p(10)
+            t = self.text(cx, y, pn.big, 150, ACCENT, "light", anchor="n", tags="pn")
+            y = self.bottom(t) + p(4)
+        if pn.entry is not None:
+            y += p(26)
+            fh = p(86)
+            fx = x1 + pad
+            self.pill(fx, y, fx + inner, y + fh, p(18), FIELD, tags="pn")
+            self.text(fx + p(28), y + fh / 2, pn.entry, 34, TEXT, anchor="w", tags="pn")
+            cx_ = fx + p(28) + self.measure(pn.entry, self.font(34)) + p(4)
+            self.pill(cx_, y + p(20), cx_ + max(2, p(3)), y + fh - p(20), 1, SELECT, tags="pn")
+            y += fh
+        if pn.rows:
+            y += p(38)
+            y = (self.list_rows if pn.style == "list" else self.button_rows)(pn, x1 + pad, y, inner)
+        if pn.keys:
+            y += p(46)
+            self.key_hints(pn.keys, y + p(22), center=cx, tags="pn")
+            y += p(44)
+        if pn.note:
+            y += p(20)
+            t = self.text(cx, y, pn.note, 23, DIM, anchor="n", width=inner, justify="center", tags="pn")
+            y = self.bottom(t)
+        height = y + pad
+        oy = round((H - height) / 2)
+        c.move("pn", 0, oy)
+        box = (round(x1), oy, round(x1 + pw), oy + round(height))
+        r = p(36)
+        if self.art:
+            m = Art.panel_margin(r)
+            under = self.image(box[0] - m, box[1] - m, ("panel", box, r), lambda: self.art.panel(box, r))
+        else:
+            under = self.round_rect(*box, r, fill=PANEL, outline=EDGE, width=max(1, p(2)))
+        c.tag_lower(under, items[0])
+
+    def button_rows(self, pn: Panel, x, y, inner) -> int:
+        p = self.p
+        bw, bh = min(inner, p(640)), p(80)
+        bx = x + (inner - bw) / 2
+        for i, row in enumerate(pn.rows):
+            sel = i == pn.selected
+            self.pill(bx, y, bx + bw, y + bh, p(20), SELECT if sel else BUTTON, tags="pn")
+            self.text(bx + bw / 2, y + bh / 2, row.label, 31, TEXT, "medium" if sel else "normal",
+                      anchor="center", tags="pn")
+            y += bh + p(16)
+        return y - p(16)
+
+    def list_rows(self, pn: Panel, x, y, inner) -> int:
+        p = self.p
+        rh = p(76)
+        n = len(pn.rows)
+        top = 0 if n <= pn.max_rows else max(0, min(pn.selected - pn.max_rows // 2, n - pn.max_rows))
+        shown = pn.rows[top:top + pn.max_rows]
+        h = rh * len(shown)
+        self.pill(x, y, x + inner, y + h, p(24), GROUP, tags="pn")
+        for j, row in enumerate(shown):
+            i = top + j
+            ry = y + j * rh
+            sel = i == pn.selected
+            if sel:
+                self.pill(x + p(6), ry + p(5), x + inner - p(6), ry + rh - p(5), p(18), SELECT, tags="pn")
+            elif j > 0 and i - 1 != pn.selected:
+                self.c.create_line(x + p(30), ry, x + inner - p(30), ry, fill=SEPARATOR, width=1, tags="pn")
+            self.text(x + p(32), ry + rh / 2, row.label, 30, TEXT, anchor="w", tags="pn")
+            vx = x + inner - p(32)
+            if row.chevron:
+                self.text(vx, ry + rh / 2 - p(2), "\u203a", 40, TEXT if sel else DIM, anchor="e", tags="pn")
+                vx -= p(36)
+            if row.value:
+                self.text(vx, ry + rh / 2, row.value, 29, TEXT if sel else MUTED, anchor="e", tags="pn")
+        if top > 0:
+            self.text(x + inner / 2, y - p(8), "\u25b2", 18, DIM, anchor="s", tags="pn")
+        if top + len(shown) < n:
+            self.text(x + inner / 2, y + h + p(6), "\u25bc", 18, DIM, anchor="n", tags="pn")
+        return y + h
+
+
+# ---------------------------------------------------------------------------
+# Background work
+
+class Child:
+    """A supervised program with its own process group and log file."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.proc: subprocess.Popen | None = None
+        self.started = 0.0
+
+    def start(self, cmd: list[str]) -> bool:
+        path = STATE_DIR / f"{self.name}.log"
+        try:
+            if path.exists() and path.stat().st_size > 5_000_000:
+                path.unlink()
+            with open(path, "ab") as logf:
+                logf.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} {shlex.join(cmd)}\n".encode())
+                logf.flush()
+                self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=logf,
+                                             stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            log(f"Could not start {self.name}: {e}")
+            self.proc = None
+            return False
+        self.started = time.monotonic()
+        log(f"Started {self.name} (pid {self.proc.pid})")
+        return True
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self, timeout: float = 3) -> None:
+        if not self.alive():
+            return
+        assert self.proc is not None
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(self.proc.pid, sig)
+            except ProcessLookupError:
+                return
+            try:
+                self.proc.wait(timeout)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
+
+class Scanner(threading.Thread):
+    """Watches network addresses, the Wi-Fi network name and Sunshine computers
+    without blocking the screen."""
+
+    def __init__(self, cfg: configparser.ConfigParser, demo: bool):
+        super().__init__(daemon=True, name="scanner")
+        self.cfg, self.demo = cfg, demo
+        self._lock = threading.Lock()
+        self._links: list[Link] = []
+        self._hosts: dict[str, Host] = {}
+        self._seen: dict[str, float] = {}
+        self.ssid = ""
+        self.moonlight_ok: bool | None = None
+
+    def snapshot(self) -> tuple[list[Link], list[Host]]:
+        with self._lock:
+            hosts = sorted(self._hosts.values(), key=lambda h: h.name.lower())
+            return list(self._links), hosts
+
+    def run(self) -> None:
+        if self.demo:
+            with self._lock:
+                self._links, self._hosts = demo_links(), {h.name: h for h in demo_hosts()}
+            self.ssid = "Home Network"
+            self.moonlight_ok = True
+            return
+        enabled = self.cfg["moonlight"].getboolean("enabled")
+        self.moonlight_ok = enabled and moonlight_installed()
+        checked = time.monotonic()
+        while True:
+            # Moonlight may still be downloading on first start-up; look again now and then.
+            if enabled and not self.moonlight_ok and time.monotonic() - checked > 60:
+                self.moonlight_ok = moonlight_installed()
+                checked = time.monotonic()
+            try:
+                links = parse_links(sh(["ip", "-j", "-4", "addr", "show"])[1])
+                ssid = ""
+                if any(link.kind == "wifi" for link in links):
+                    out = sh(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                              "--rescan", "no"])[1]
+                    ssid = next((n.ssid for n in parse_nmcli_wifi(out) if n.in_use), "")
+                found = {}
+                if self.moonlight_ok:
+                    found = parse_avahi(sh(["avahi-browse", "-prt", "_nvstream._tcp"], timeout=10)[1])
+                now = time.monotonic()
+                with self._lock:
+                    self._links = links
+                    self.ssid = ssid
+                    for name, host in found.items():
+                        self._hosts[name] = host
+                        self._seen[name] = now
+                    for name in [n for n, t in self._seen.items() if now - t > HOST_LINGER]:
+                        self._seen.pop(name, None)
+                        self._hosts.pop(name, None)
+            except Exception:
+                log("Scanner error:\n" + traceback.format_exc())
+            time.sleep(SCAN_SECONDS)
+
+
+class DriveWatcher(threading.Thread):
+    """Looks in the DVD drive every couple of seconds (a slow SuperDrive must
+    never hold up the screen)."""
+
+    def __init__(self, demo: bool):
+        super().__init__(daemon=True, name="drive")
+        self.demo = demo
+        self.model = "iMac12,1" if demo else dvdplayer.mac_model()
+        self._lock = threading.Lock()
+        self.drive: dvdplayer.Drive | None = None
+        self.state = "none"
+        self.title = ""
+
+    def snapshot(self) -> tuple[dvdplayer.Drive | None, str, str]:
+        with self._lock:
+            return self.drive, self.state, self.title
+
+    def run(self) -> None:
+        if self.demo:
+            with self._lock:
+                self.drive, self.state, self.title = dvdplayer.Drive("/dev/sr0", False, "DEMO"), "none", ""
+            return
+        while True:
+            try:
+                drives = dvdplayer.find_drives()
+                drive = drives[0] if drives else None
+                state = dvdplayer.disc_state(drive.device) if drive else "none"
+                title = self.title if state == "disc" and self.state == "disc" else ""
+                if state == "disc" and self.state != "disc" and drive:
+                    title = dvdplayer.disc_label(drive.device)
+                with self._lock:
+                    self.drive, self.state, self.title = drive, state, title
+            except Exception:
+                log("Drive watcher error:\n" + traceback.format_exc())
+            time.sleep(DRIVE_SECONDS)
+
+
+class PairedStore:
+    """Names of computers this iMac has paired with in Moonlight."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        try:
+            self.names = set(json.loads(path.read_text()))
+        except (OSError, ValueError):
+            self.names = set()
+
+    def __contains__(self, name: str) -> bool:
+        return name in self.names
+
+    def _save(self) -> None:
+        try:
+            self.path.write_text(json.dumps(sorted(self.names)))
+        except OSError as e:
+            log(f"Could not save paired computers: {e}")
+
+    def add(self, name: str) -> None:
+        self.names.add(name)
+        self._save()
+
+    def discard(self, name: str) -> None:
+        self.names.discard(name)
+        self._save()
+
+
+def wifi_scan() -> tuple[list[WifiNet], str]:
+    """Look for Wi-Fi networks (takes a few seconds). Returns (networks, problem)."""
+    rc, out = sh(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                  "--rescan", "yes"], timeout=30)
+    if rc != 0:
+        rc2, devs = sh(["nmcli", "-t", "-f", "TYPE", "device"])
+        if rc2 == 0 and "wifi" not in devs.split():
+            return [], ("This iMac's Wi-Fi isn't working. Its firmware may be missing: "
+                        "run the installer again while connected with a cable.")
+        return [], "Couldn't look for Wi-Fi networks. Is NetworkManager running?"
+    saved = {}
+    rc, out2 = sh(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+    for line in out2.splitlines() if rc == 0 else []:
+        f = split_terse(line)
+        if len(f) >= 2 and f[1] == "802-11-wireless":
+            rc3, ssid = sh(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", "id", f[0]])
+            if rc3 == 0 and ssid.strip():
+                saved[ssid.strip()] = f[0]
+    nets = [WifiNet(n.ssid, n.signal, n.secure, n.in_use, saved.get(n.ssid, "")) for n in parse_nmcli_wifi(out)]
+    return nets, ""
+
+
+def wifi_join(net: WifiNet, password: str) -> tuple[bool, str]:
+    if net.profile and not password:
+        cmd = ["nmcli", "--wait", "40", "connection", "up", "id", net.profile]
+    else:
+        cmd = ["nmcli", "--wait", "40", "device", "wifi", "connect", net.ssid]
+        if password:
+            cmd += ["password", password]
+    rc, out, err = sh_full(cmd, timeout=50)
+    if rc == 0:
+        return True, ""
+    msg = (err or out).strip().splitlines()
+    text = msg[-1] if msg else f"nmcli failed (exit {rc})"
+    if "Secrets were required" in text or "802-1x" in text or "psk" in text.lower():
+        text = "The password wasn't accepted."
+    return False, re.sub(r"^Error:\s*", "", text)
+
+
+def demo_links() -> list[Link]:
+    return [Link("wifi", "wlp3s0", "192.168.1.40"), Link("direct", "enp2s0f0", "169.254.31.7")]
+
+
+def demo_hosts() -> list[Host]:
+    return [Host("Studio-PC", "192.168.1.23"), Host("MacBook-Air", "169.254.88.12")]
+
+
+def demo_wifi() -> list[WifiNet]:
+    return [WifiNet("Home Network", 82, True, True, "rescreen-wifi"), WifiNet("Home Network 5G", 64, True, False),
+            WifiNet("Neighbours", 41, True, False), WifiNet("Cafe Guest", 30, False, False)]
+
+
+# ---------------------------------------------------------------------------
+# Pages: what's drawn over the standby screen, and what keys do there
+
+class Page:
+    kind = ""
+
+    def panel(self, app: App) -> Panel:
+        raise NotImplementedError
+
+    def key(self, app: App, event, action: str) -> None:
+        pass
+
+
+class Choice(Page):
+    """A title, some text and a column of buttons."""
+
+    def __init__(self, kind: str, title: str, lines: list[str], choices: list[tuple[str, Callable | None]],
+                 icon: str = "message", back: Callable | None = None, shortcuts: dict[str, int] | None = None,
+                 selected: int = 0):
+        self.kind, self.title, self.lines, self.choices = kind, title, lines, choices
+        self.icon, self.back, self.shortcuts, self.sel = icon, back, shortcuts or {}, selected
+
+    def content(self, app: App) -> tuple[str, str, list[str], list[tuple[str, Callable | None]]]:
+        return self.icon, self.title, self.lines, self.choices
+
+    def panel(self, app: App) -> Panel:
+        icon, title, lines, choices = self.content(app)
+        self.sel = max(0, min(self.sel, len(choices) - 1))
+        keys = NAV_HINT if len(choices) > 1 else [("Enter", "OK")]
+        return Panel(self.kind, title, lines, [Row(label) for label, _ in choices], self.sel, icon=icon,
+                     keys=keys, note=REMOTE_HINT if self.kind == "setup" else "")
+
+    def key(self, app: App, event, action: str) -> None:
+        choices = self.content(app)[3]
+        ch = (getattr(event, "char", "") or "").lower()
+        if action == "up":
+            self.sel = max(0, self.sel - 1)
+        elif action == "down":
+            self.sel = min(len(choices) - 1, self.sel + 1)
+        elif action == "select" and choices:
+            self.choose(app, choices, self.sel)
+        elif action == "back":
+            if self.back is not None:
+                self.back()
+            else:
+                app.close(self)
+        elif ch and ch in self.shortcuts:
+            self.choose(app, choices, self.shortcuts[ch])
+
+    def choose(self, app: App, choices, i: int) -> None:
+        fn = choices[i][1]
+        if fn is None:
+            app.close(self)
+        else:
+            fn()
+
+
+def message(title: str, lines: list[str], icon: str = "message") -> Choice:
+    return Choice("message", title, lines, [("OK", None)], icon=icon)
+
+
+class Busy(Page):
+    kind = "busy"
+
+    def __init__(self, title: str, lines: list[str] | None = None, icon: str = ""):
+        self.title, self.lines, self.icon = title, lines or [], icon
+
+    def panel(self, app: App) -> Panel:
+        return Panel("busy", self.title, self.lines, icon=self.icon)
+
+
+class PairPage(Page):
+    kind = "pair"
+
+    def __init__(self, host: Host, pin: str):
+        self.host, self.pin = host, pin
+
+    def panel(self, app: App) -> Panel:
+        return Panel("pair", f"Pair with {self.host.name}",
+                     [f"On {self.host.name}, open Sunshine's web page (https://localhost:47990), "
+                      "go to the PIN tab and type this code. You only do this once."],
+                     big=" ".join(self.pin), icon="pair", keys=[("Esc", "Cancel")])
+
+    def key(self, app: App, event, action: str) -> None:
+        if action == "back":
+            app.cancel_pairing()
+
+
+class TextPage(Page):
+    """Typing a name or a password."""
+    kind = "text"
+
+    def __init__(self, title: str, lines: list[str], initial: str, done: Callable[[str], None],
+                 secret: bool = False, icon: str = "", max_len: int = 63, ok: str = "Save"):
+        self.title, self.lines, self.text, self.done = title, lines, initial, done
+        self.secret, self.icon, self.max_len, self.ok = secret, icon, max_len, ok
+        self.reveal = False
+
+    def panel(self, app: App) -> Panel:
+        shown = "\u2022" * len(self.text) if self.secret and not self.reveal else self.text
+        keys = [("Enter", self.ok), ("Esc", "Cancel")]
+        if self.secret:
+            keys.insert(1, ("Tab", "Hide" if self.reveal else "Show"))
+        return Panel("text", self.title, self.lines, entry=shown, icon=self.icon, keys=keys)
+
+    def key(self, app: App, event, action: str) -> None:
+        k, ch = event.keysym, getattr(event, "char", "") or ""
+        if k in ("Return", "KP_Enter"):
+            value = self.text if self.secret else self.text.strip()
+            if value:
+                app.close(self)
+                self.done(value)
+        elif k in ("Escape", "XF86MenuKB"):
+            app.close(self)
+        elif k == "BackSpace":
+            self.text = self.text[:-1]
+        elif k == "Tab" and self.secret:
+            self.reveal = not self.reveal
+        elif ch and ch.isprintable() and len(self.text) < self.max_len:
+            self.text += ch
+
+
+class WifiPage(Page):
+    kind = "wifi"
+
+    def __init__(self, then: Callable[[], None] | None = None):
+        self.then = then
+        self.nets: list[WifiNet] | None = None
+        self.problem = ""
+        self.sel = 0
+
+    def start(self, app: App) -> None:
+        self.nets, self.problem = None, ""
+        if app.demo:
+            self.found((demo_wifi(), ""))
+        else:
+            app.background(wifi_scan, self.found)
+
+    def found(self, result) -> None:
+        self.nets, self.problem = result
+        self.sel = 0
+
+    def panel(self, app: App) -> Panel:
+        if self.nets is None:
+            return Panel("wifi", "Wi-Fi", ["Looking for networks\u2026"], icon="wifi", keys=[("Esc", "Back")])
+        if self.problem or not self.nets:
+            rows = [Row("Look again"), Row("Back")]
+            self.sel = min(self.sel, 1)
+            return Panel("wifi", "Wi-Fi", [self.problem or "No Wi-Fi networks found."], rows, self.sel,
+                         icon="wifi", keys=NAV_HINT)
+        rows = []
+        for n in self.nets:
+            value = "Connected" if n.in_use else signal_words(n.signal) + ("" if n.secure else " \u00b7 no password")
+            rows.append(Row(n.ssid, value, n.secure and not n.in_use and not n.profile))
+        rows.append(Row("Look again"))
+        self.sel = max(0, min(self.sel, len(rows) - 1))
+        return Panel("wifi", "Choose a Wi-Fi network", [], rows, self.sel, icon="wifi", style="list",
+                     keys=NAV_HINT, max_rows=7)
+
+    def key(self, app: App, event, action: str) -> None:
+        if self.nets is None:
+            if action == "back":
+                app.close(self)
+            return
+        count = (len(self.nets) + 1) if self.nets and not self.problem else 2
+        if action == "up":
+            self.sel = max(0, self.sel - 1)
+        elif action == "down":
+            self.sel = min(count - 1, self.sel + 1)
+        elif action == "back":
+            app.close(self)
+        elif action == "select":
+            if not self.nets or self.problem:
+                if self.sel == 0:
+                    self.start(app)
+                else:
+                    app.close(self)
+            elif self.sel == len(self.nets):
+                self.start(app)
+            else:
+                self.pick(app, self.nets[self.sel])
+
+    def pick(self, app: App, net: WifiNet) -> None:
+        if net.in_use:
+            app.close(self)
+            if self.then:
+                self.then()
+            return
+        if net.secure and not net.profile:
+            app.open(TextPage(f"Password for \u201c{net.ssid}\u201d", ["Type the network's password."], "",
+                              lambda pw: app.join_wifi(net, pw, self), secret=True, icon="wifi", ok="Join"))
+        else:
+            app.join_wifi(net, "", self)
+
+
+class SettingsPage(Page):
+    kind = "settings"
+
+    def __init__(self):
+        self.sel = 0
+
+    def items(self, app: App) -> list[tuple[str, Row]]:
+        return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled())
+
+    def panel(self, app: App) -> Panel:
+        items = self.items(app)
+        self.sel = max(0, min(self.sel, len(items) - 1))
+        return Panel("settings", "Settings", [], [row for _, row in items], self.sel, icon="settings",
+                     style="list", keys=[("\u2191\u2193", "Choose"), ("\u2190\u2192", "Change"),
+                                         ("Enter", "Select"), ("Esc", "Close")], note=REMOTE_HINT, max_rows=9)
+
+    def key(self, app: App, event, action: str) -> None:
+        items = self.items(app)
+        item = items[self.sel][0] if items else ""
+        if action == "up":
+            self.sel = max(0, self.sel - 1)
+        elif action == "down":
+            self.sel = min(len(items) - 1, self.sel + 1)
+        elif action == "back":
+            app.close(self)
+        elif action in ("left", "right") and item in CYCLING:
+            app.change_setting(item, -1 if action == "left" else 1)
+        elif action in ("select", "right"):
+            if item in CYCLING:
+                app.change_setting(item, 1)
+            elif item == "name":
+                app.rename()
+            elif item == "wifi":
+                app.open_wifi()
+            elif item == "setup":
+                app.close(self)
+                app.open(SetupPage())
+            elif item == "done":
+                app.close(self)
+
+
+class SetupPage(Choice):
+    """The setup assistant, shown the first time ReScreen starts."""
+
+    def __init__(self):
+        super().__init__("setup", "", [], [], icon="rescreen")
+        self.step = 0
+        self.back = self.go_back
+
+    def go(self, step: int) -> None:
+        self.step, self.sel = step, 0
+
+    def go_back(self) -> None:
+        if self.step > 0:
+            self.go(self.step - 1)
+
+    def content(self, app: App):
+        name = app.cfg["display"]["name"]
+        if self.step == 0:
+            what = ("Mirror a Mac, iPhone or iPad with AirPlay, show a PC with Moonlight, or watch a DVD."
+                    if app.dvd_enabled() else
+                    "Mirror a Mac, iPhone or iPad with AirPlay, or show a PC with Moonlight.")
+            return ("rescreen", "Welcome to ReScreen",
+                    ["This iMac is now a screen for your other devices.", what, "",
+                     "Use the arrow keys and Enter, or the Apple Remote."],
+                    [("Continue", lambda: self.go(1)), ("Skip setup", lambda: app.finish_setup(self))])
+        if self.step == 1:
+            return ("airplay", "Name this display",
+                    ["Macs, iPhones and iPads show this name when you choose a screen to mirror to."],
+                    [(f"Keep \u201c{name}\u201d", lambda: self.go(2)),
+                     ("Choose a different name\u2026", lambda: app.rename(then=lambda: self.go(2)))])
+        if self.step == 2:
+            summary = app.network_summary()
+            wifi = ("Choose a Wi-Fi network\u2026", lambda: app.open_wifi(then=lambda: self.go(3)))
+            cont = ("Continue", lambda: self.go(3))
+            connected = bool(app.links)
+            return ("wifi", "Connect to your network",
+                    [summary, "AirPlay and Moonlight need the iMac on the same network as your devices."],
+                    [cont, wifi] if connected else [wifi, ("Continue without a network", lambda: self.go(3))])
+        lines = [f"To show a screen, choose \u201c{name}\u201d in Screen Mirroring on a Mac, iPhone or iPad."]
+        if app.dvd_enabled():
+            lines.append("To watch a DVD, slide it into the iMac.")
+        lines.append("Press S, or MENU on the Apple Remote, to change settings at any time.")
+        return ("rescreen", "You\u2019re all set", lines, [("Start using ReScreen", lambda: app.finish_setup(self))])
+
+
+# ---------------------------------------------------------------------------
+# The full-screen app
+
+class App:
+    def __init__(self, root, cfg: configparser.ConfigParser, demo: bool = False):
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        self.root, self.cfg, self.demo = root, cfg, demo
+        root.configure(bg="#000000")
+        root.attributes("-fullscreen", True)
+        self.W, self.H = root.winfo_screenwidth(), root.winfo_screenheight()
+        self.canvas = tk.Canvas(root, width=self.W, height=self.H, bg="#000000", highlightthickness=0,
+                                borderwidth=0)
+        self.canvas.pack(fill="both", expand=True)
+        try:
+            self.canvas.configure(cursor="none")
+        except tk.TclError:
+            pass
+
+        families = set(tkfont.families(root))
+        fc_ok = shutil.which("fc-list") is not None
+
+        def available(name: str) -> bool:
+            if fc_ok:
+                return sh(["fc-list", "-q", name])[0] == 0
+            return name in families
+        fonts_cache: dict = {}
+
+        def measure(text, font):
+            if font not in fonts_cache:
+                fonts_cache[font] = tkfont.Font(root=root, font=font)
+            return fonts_cache[font].measure(text)
+
+        art, to_image = None, None
+        try:
+            from PIL import ImageTk
+            art = Art(self.W, self.H)
+
+            def to_image(im):
+                return ImageTk.PhotoImage(im, master=root)
+        except ImportError:
+            log("Pillow (python3-pil, python3-pil.imagetk) isn't installed: drawing a plain screen")
+        self.painter = Painter(self.canvas, self.W, self.H, font_table(available), measure, art, to_image)
+
+        d = cfg["display"]
+        self.sleep_after = max(0.0, d.getfloat("sleep_after_minutes", fallback=10.0)) * 60
+        self.airplay_on = cfg["airplay"].getboolean("enabled")
+        self.uxplay_ok = demo or shutil.which("uxplay") is not None
+        self.macos_mode = cfg["macos"].get("mode", "none").strip().lower()
+        self.hostname = socket.gethostname()
+
+        self.uxplay = Child("uxplay")
+        self.uxplay_backoff, self.uxplay_next = 2.0, 0.0
+        self.uxplay_restart = False                # settings changed: restart when nothing is showing
+        self.session: Child | None = None          # Moonlight (stream, pair, app) or the DVD player
+        self.session_kind = ""
+        self.session_host: Host | None = None
+        self.paired = PairedStore(STATE_DIR / "paired.json")
+        if demo:
+            self.paired.names = {"Studio-PC"}
+        self.suppressed: set[str] = set()          # don't auto-connect again until it goes away
+        self.scanner = Scanner(cfg, demo)
+        self.scanner.start()
+        self.drives = DriveWatcher(demo)
+        self.drives.start()
+        self.drive: dvdplayer.Drive | None = None
+        self.disc, self.disc_title = "none", ""
+        self.disc_seen = False                     # the drive has been looked at once
+        self.dvd_done = False                      # don't auto-play again until the disc comes out
+
+        self.links: list[Link] = []
+        self.hosts: list[Host] = []
+        self.airplay_live = False
+        self.airplay_window = 0                    # X window of UxPlay's picture, while one shows
+        self.airplay_lost = 0.0                    # when the AirPlay connection went away
+        self.xdotool_ok = shutil.which("xdotool") is not None
+        self.resized: set[int] = set()
+        self.pages: list[Page] = []
+        self.jobs: list[tuple[threading.Thread, list, Callable]] = []
+        self.toast, self.toast_level, self.toast_until = "", None, 0.0
+        self.blanked = False
+        self.last_activity = time.monotonic()
+        self.last_drawn = ""
+
+        if (not SETUP_DONE.exists() and not demo) or os.environ.get("RESCREEN_SETUP") == "1":
+            self.pages.append(SetupPage())
+
+        root.bind("<KeyPress>", self.on_key)
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        signal.signal(signal.SIGTERM, lambda *_: root.after(0, self.quit))
+        signal.signal(signal.SIGINT, lambda *_: root.after(0, self.quit))
+        root.after(200, self.tick)
+        root.after(500, root.focus_force)
+
+    # -- main loop ---------------------------------------------------------
+
+    def tick(self) -> None:
+        try:
+            self.update()
+        except Exception:
+            log("Error:\n" + traceback.format_exc())
+        # Look more often while an AirPlay picture is up, to close it quickly when the device leaves.
+        self.root.after(400 if self.airplay_window else 1000, self.tick)
+
+    def session_alive(self) -> bool:
+        return self.session is not None and self.session.alive()
+
+    def update(self) -> None:
+        now = time.monotonic()
+
+        # Keep the AirPlay receiver running
+        if self.airplay_on and self.uxplay_ok and not self.demo:
+            if self.uxplay_restart and not self.airplay_live:
+                self.uxplay_restart = False
+                self.restart_uxplay("settings changed")
+            if not self.uxplay.alive():
+                if self.uxplay.proc is not None:
+                    ran = now - self.uxplay.started
+                    self.uxplay_backoff = 2.0 if ran > 60 else min(self.uxplay_backoff * 2, 30.0)
+                    log(f"UxPlay stopped (exit {self.uxplay.proc.returncode}); "
+                        f"restarting in {self.uxplay_backoff:.0f}s")
+                    self.uxplay.proc = None
+                    self.uxplay_next = now + self.uxplay_backoff
+                if now >= self.uxplay_next:
+                    self.uxplay.start(uxplay_cmd(self.cfg, self.W, self.H))
+            self.watch_airplay(now)
+
+        # A Moonlight session or the DVD player ended
+        if self.session is not None and not self.session.alive():
+            self.session_ended()
+
+        # Network and computers
+        links, hosts = self.scanner.snapshot()
+        if [(link.kind, link.address) for link in links] != [(link.kind, link.address) for link in self.links]:
+            if self.links or links:
+                self.activity()          # something was plugged in or out: wake up and show it
+            self.links = links
+        self.hosts = hosts
+        present = {h.name for h in hosts}
+        self.suppressed &= present
+
+        # Show a paired computer as soon as it appears
+        m = self.cfg["moonlight"]
+        if (m.getboolean("enabled") and m.getboolean("auto_connect") and self.scanner.moonlight_ok
+                and not self.session_alive() and not self.airplay_live and not self.pages
+                and not self.demo):
+            for host in hosts:
+                if host.name in self.paired and host.name not in self.suppressed:
+                    self.start_stream(host)
+                    break
+
+        self.watch_drive()
+
+        # Sleep and wake
+        busy = self.airplay_live or self.session_alive()
+        top = self.pages[-1].kind if self.pages else ""
+        if busy:
+            self.activity()
+        elif (not self.blanked and self.sleep_after and top not in ("pair", "busy", "text")
+              and now - self.last_activity > self.sleep_after):
+            self.pages = [pg for pg in self.pages if pg.kind not in ("power", "message", "macos")]
+            self.blank()
+        if not busy and not self.blanked and self.root.focus_get() is None:
+            self.root.focus_force()
+
+        if self.toast and now > self.toast_until:
+            self.toast, self.toast_level = "", None
+        self.redraw()
+
+    def view(self) -> View:
+        if self.airplay_on:
+            airplay = ("missing" if not self.uxplay_ok else "live" if self.airplay_live
+                       else "ready" if self.uxplay.alive() or self.demo else "starting")
+        else:
+            airplay = "off"
+        if not self.cfg["moonlight"].getboolean("enabled"):
+            moonlight = "off"
+        elif self.scanner.moonlight_ok is None:
+            moonlight = "checking"
+        else:
+            moonlight = "ok" if self.scanner.moonlight_ok else "missing"
+        streaming = (self.session_host.name if self.session_kind == "stream" and self.session_alive()
+                     and self.session_host else "")
+        panel = self.pages[-1].panel(self) if self.pages else None
+        return make_view(self.cfg, now=datetime.datetime.now(), links=self.links, hosts=self.hosts,
+                         paired=self.paired.names, streaming=streaming, airplay=airplay,
+                         moonlight=moonlight, hostname=self.hostname, dvd=self.dvd_info(),
+                         ssid=self.scanner.ssid, panel=panel, toast=self.toast, toast_level=self.toast_level)
+
+    def redraw(self) -> None:
+        if self.airplay_window:
+            if self.last_drawn != "black":
+                self.painter.black()
+                self.last_drawn = "black"
+            return
+        v = self.view()
+        key = repr(v)
+        if key == self.last_drawn:
+            return
+        try:
+            self.painter.draw(v)
+        except Exception:
+            if self.painter.art is None:
+                raise
+            log("Drawing with Pillow failed; drawing a plain screen instead:\n" + traceback.format_exc())
+            self.painter.art = None
+            self.painter.small.clear()
+            self.painter.big.clear()
+            self.painter.draw(v)
+        self.last_drawn = key
+
+    # -- AirPlay -----------------------------------------------------------
+
+    def restart_uxplay(self, why: str) -> None:
+        log(f"Restarting UxPlay ({why})")
+        self.uxplay.stop()
+        self.uxplay.proc = None
+        self.uxplay_backoff, self.uxplay_next = 2.0, 0.0
+
+    def watch_airplay(self, now: float) -> None:
+        """Make the AirPlay picture fill the screen while a device is connected,
+        and close it as soon as the device disconnects."""
+        self.airplay_live = airplay_connected()
+        win = self.find_airplay_window() if (self.airplay_live or self.airplay_window) else 0
+        if self.airplay_live:
+            self.airplay_lost = 0.0
+            self.airplay_window = win
+            if win:
+                self.fill_screen(win)
+            return
+        if not win:
+            self.airplay_window, self.airplay_lost = 0, 0.0
+            return
+        if not self.airplay_lost:
+            self.airplay_lost = now
+        elif now - self.airplay_lost >= AIRPLAY_GRACE:
+            log("The AirPlay device disconnected: closing its picture")
+            sh(["xdotool", "windowunmap", str(win)])
+            self.restart_uxplay("the device disconnected and its picture was still up")
+            self.uxplay.start(uxplay_cmd(self.cfg, self.W, self.H))
+            self.airplay_window, self.airplay_lost = 0, 0.0
+            self.root.focus_force()
+
+    def find_airplay_window(self) -> int:
+        if not self.xdotool_ok:
+            return 0
+        rc, out = sh(["xdotool", "search", "--onlyvisible", "--name",
+                      airplay_window_pattern(self.cfg["display"]["name"])])
+        own = {self.root.winfo_id(), int(self.root.wm_frame(), 16)}
+        found = [int(w) for w in out.split() if w.isdigit() and int(w) not in own]
+        return found[-1] if rc == 0 and found else 0
+
+    def fill_screen(self, win: int) -> None:
+        """UxPlay asks the window manager for full screen, but if that doesn't take,
+        its window stays the size of the picture (an iPad held upright fills less
+        than half the screen). Make it cover the screen; the picture keeps its shape,
+        centred, with black bars at the sides or top and bottom."""
+        rc, out = sh(["xdotool", "getwindowgeometry", "--shell", str(win)])
+        geo = parse_geometry(out) if rc == 0 else None
+        if geo is None or geo == (0, 0, self.W, self.H):
+            return
+        if win not in self.resized:
+            self.resized.add(win)
+            log(f"AirPlay picture window is {geo[2]}x{geo[3]} at {geo[0]},{geo[1]}: making it full screen")
+        if shutil.which("wmctrl"):
+            sh(["wmctrl", "-i", "-r", str(win), "-b", "add,fullscreen"])
+        sh(["xdotool", "windowmove", str(win), "0", "0", "windowsize", str(win), str(self.W), str(self.H),
+            "windowraise", str(win)])
+
+    # -- DVDs ----------------------------------------------------------------
+
+    def dvd_enabled(self) -> bool:
+        return self.drive is not None and self.cfg["dvd"].getboolean("enabled")
+
+    def dvd_info(self) -> DvdInfo | None:
+        if not self.dvd_enabled():
+            return None
+        assert self.drive is not None
+        state = "playing" if self.session_kind == "dvd" and self.session_alive() else self.disc
+        return DvdInfo(dvdplayer.drive_label(self.drive, self.drives.model), state, self.disc_title,
+                       self.cfg["dvd"].getboolean("auto_play"))
+
+    def watch_drive(self) -> None:
+        drive, state, title = self.drives.snapshot()
+        if drive != self.drive:
+            if drive is not None and self.drive is None and self.disc_seen:
+                self.activity()
+            self.drive = drive
+        inserted = state == "disc" and self.disc != "disc" and self.disc_seen
+        if state != self.disc:
+            log(f"DVD drive: {state}" + (f" ({title})" if title else ""))
+        if state in ("none", "open"):
+            self.dvd_done = False
+        self.disc, self.disc_title = state, title
+        self.disc_seen = self.disc_seen or drive is not None
+        if inserted:
+            self.activity()
+            if (self.dvd_enabled() and self.cfg["dvd"].getboolean("auto_play") and not self.dvd_done
+                    and not self.session_alive() and not self.airplay_live and not self.pages):
+                self.play_dvd()
+
+    def play_dvd(self) -> None:
+        if not self.dvd_enabled():
+            self.flash("There's no DVD drive")
+            return
+        assert self.drive is not None
+        if self.session_alive():
+            self.flash("Playing a DVD" if self.session_kind == "dvd" else "Close Moonlight first")
+            return
+        if self.disc == "audio":
+            self.open(message("That's a music CD", ["ReScreen plays DVD films. Press the Eject key to take "
+                                                    "the CD out."], icon="dvd"))
+            return
+        if self.disc == "busy":
+            self.flash("Reading the disc\u2026")
+            return
+        if self.disc != "disc" and not self.demo:
+            self.flash("Put a DVD in first")
+            return
+        log(f"Playing the DVD in {self.drive.device}")
+        self.start_session("dvd", None, [sys.executable, str(LIB_DIR / "dvdplayer.py"),
+                                          "--device", self.drive.device], log_name="dvd")
+
+    def eject(self) -> None:
+        if self.drive is None:
+            return
+        device = self.drive.device
+        if self.session_kind == "dvd" and self.session_alive():
+            assert self.session is not None
+            self.session.stop()
+        self.flash("Ejecting\u2026", 2)
+        if not self.demo:
+            threading.Thread(target=dvdplayer.eject, args=(device,), daemon=True).start()
+
+    def dvd_ended(self, rc: int | None, ran: float) -> None:
+        if rc == dvdplayer.EXIT_DONE:
+            self.dvd_done = True
+        elif rc == dvdplayer.EXIT_EJECTED:
+            pass
+        elif rc == dvdplayer.EXIT_MUSIC_CD:
+            self.open(message("That's a music CD", ["ReScreen plays DVD films."], icon="dvd"))
+        elif rc == dvdplayer.EXIT_CANT_PLAY:
+            self.dvd_done = True
+            lines = ["The disc may be scratched or dirty, or not a DVD film."]
+            if not dvdplayer.have_libdvdcss():
+                lines.append("Most films are copy-protected and need libdvdcss, which isn't installed. "
+                             "Run the installer again with an internet connection.")
+            else:
+                lines.append("A DVD from another region of the world may not play in this drive.")
+            lines.append("Details: ~/.local/state/rescreen/dvd.log")
+            self.open(message("Couldn't play this disc", lines, icon="dvd"))
+        elif rc is not None and rc < 0:
+            pass                                   # stopped by ReScreen itself (eject key)
+        else:
+            self.dvd_done = True
+            self.open(message("The DVD player stopped", [f"It ended unexpectedly (exit {rc}).",
+                                                          "Details: ~/.local/state/rescreen/dvd.log"], icon="dvd"))
+
+    # -- screen power ------------------------------------------------------
+
+    def activity(self) -> None:
+        self.last_activity = time.monotonic()
+        if self.blanked:
+            self.blanked = False
+            if not self.demo:
+                sh(["xset", "dpms", "force", "on"])
+            log("Screen on")
+
+    def blank(self) -> None:
+        self.blanked = True
+        if not self.demo:
+            sh(["xset", "dpms", "force", "off"])
+        log("Screen off (idle)")
+
+    # -- pages -------------------------------------------------------------
+
+    def open(self, page: Page) -> None:
+        self.pages.append(page)
+        if isinstance(page, WifiPage):
+            page.start(self)
+
+    def close(self, page: Page) -> None:
+        if page in self.pages:
+            self.pages.remove(page)
+
+    def background(self, fn: Callable[[], object], done: Callable[[object], None]) -> None:
+        """Run fn in a thread, then done(result) back on the screen's thread."""
+        box: list = []
+        t = threading.Thread(target=lambda: box.append(fn()), daemon=True)
+        t.start()
+        self.jobs.append((t, box, done))
+        if len(self.jobs) == 1:
+            self.root.after(150, self.check_jobs)
+
+    def check_jobs(self) -> None:
+        still = []
+        for t, box, done in self.jobs:
+            if t.is_alive():
+                still.append((t, box, done))
+                continue
+            try:
+                done(box[0] if box else None)
+            except Exception:
+                log("Error:\n" + traceback.format_exc())
+        self.jobs = still
+        if still:
+            self.root.after(150, self.check_jobs)
+        self.redraw()
+
+    def network_summary(self) -> str:
+        if not self.links:
+            return "This iMac isn't connected to a network yet."
+        wifi = next((lk for lk in self.links if lk.kind == "wifi"), None)
+        if wifi and self.scanner.ssid:
+            return f"Connected to \u201c{self.scanner.ssid}\u201d over Wi-Fi."
+        if wifi:
+            return "Connected over Wi-Fi."
+        return "Connected with a cable."
+
+    def finish_setup(self, page: Page) -> None:
+        self.close(page)
+        if not self.demo:
+            try:
+                SETUP_DONE.parent.mkdir(parents=True, exist_ok=True)
+                SETUP_DONE.write_text(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+            except OSError as e:
+                log(f"Could not save that setup is done: {e}")
+
+    def show_settings(self) -> None:
+        self.open(SettingsPage())
+
+    def rename(self, then: Callable[[], None] | None = None) -> None:
+        def done(name: str) -> None:
+            if self.save("display", "name", name[:63]) and then:
+                then()
+        self.open(TextPage("Name this display", ["Macs, iPhones and iPads show this name in Screen Mirroring."],
+                           self.cfg["display"]["name"], done, icon="airplay"))
+
+    def open_wifi(self, then: Callable[[], None] | None = None) -> None:
+        self.open(WifiPage(then))
+
+    def join_wifi(self, net: WifiNet, password: str, page: WifiPage) -> None:
+        busy = Busy(f"Joining \u201c{net.ssid}\u201d\u2026", icon="wifi")
+        self.open(busy)
+
+        def done(result) -> None:
+            ok, why = result
+            self.close(busy)
+            if ok:
+                self.close(page)
+                self.flash(f"Connected to \u201c{net.ssid}\u201d")
+                self.scanner.ssid = net.ssid
+                if page.then:
+                    page.then()
+            else:
+                self.open(message(f"Couldn't join \u201c{net.ssid}\u201d", [why], icon="wifi"))
+        if self.demo:
+            self.root.after(800, lambda: done((True, "")))
+            return
+        self.background(lambda: wifi_join(net, password), done)
+
+    def change_setting(self, item: str, step: int) -> None:
+        change = cycle_setting(self.cfg, item, step)
+        if change:
+            self.save(*change)
+
+    def save(self, section: str, key: str, value: str) -> bool:
+        if not self.demo:
+            try:
+                save_setting(CONF_PATH, section, key, value)
+            except OSError as e:
+                self.open(message("Couldn't save the setting",
+                                  [f"{CONF_PATH}: {e.strerror or e}.",
+                                   "Run the installer again to fix the file's permissions."]))
+                return False
+        self.cfg.set(section, key, value)
+        log(f"Setting {section}.{key} = {value!r}")
+        if section == "display" and key == "sleep_after_minutes":
+            self.sleep_after = max(0.0, self.cfg["display"].getfloat("sleep_after_minutes", fallback=10.0)) * 60
+        if (section, key) in (("display", "name"), ("airplay", "pin"), ("airplay", "low_latency")):
+            self.uxplay_restart = True
+        return True
+
+    # -- keys --------------------------------------------------------------
+
+    def on_key(self, event) -> None:
+        was_blank = self.blanked
+        self.activity()
+        if was_blank:
+            return                      # the first key only wakes the screen
+        if self.pages:
+            self.pages[-1].key(self, event, nav_action(event.keysym))
+        else:
+            self.standby_key(standby_action(event.keysym))
+        self.redraw()
+
+    def standby_key(self, action: str) -> None:
+        if action in ("brightness+", "brightness-"):
+            self.brightness(action[-1])
+        elif action in ("volume+", "volume-", "mute"):
+            self.volume({"volume+": "+", "volume-": "-", "mute": "mute"}[action])
+        elif action.startswith("host:"):
+            self.host_key(int(action[5:]))
+        elif action == "moonlight":
+            self.open_moonlight()
+        elif action == "dvd":
+            self.play_dvd()
+        elif action == "select":
+            if self.dvd_enabled() and self.disc == "disc":
+                self.play_dvd()
+            else:
+                self.show_settings()
+        elif action == "settings":
+            self.show_settings()
+        elif action == "power":
+            self.show_power()
+        elif action == "eject":
+            self.eject()
+
+    def flash(self, text: str, seconds: float = 2.5, level: float | None = None) -> None:
+        self.toast, self.toast_level, self.toast_until = text, level, time.monotonic() + seconds
+
+    def brightness(self, sign: str) -> None:
+        if self.demo:
+            self.flash("Brightness", level=0.7)
+            return
+        rc, _ = sh(["brightnessctl", "-q", "set", f"10%{sign}"])
+        rc2, out = sh(["brightnessctl", "-m"])
+        pct = parse_brightness(out) if rc == 0 and rc2 == 0 else ""
+        if pct.endswith("%") and pct[:-1].isdigit():
+            self.flash("Brightness", level=int(pct[:-1]) / 100)
+        else:
+            self.flash("Brightness can't be changed on this iMac")
+
+    def volume(self, step: str) -> None:
+        if self.demo:
+            self.flash("Volume", level=0.4)
+            return
+        text, level = dvdplayer.change_volume(step)
+        self.flash("Volume" if level is not None else text, level=level)
+
+    def system(self, cmd: list[str]) -> None:
+        if self.demo:
+            self.pages = []
+            self.flash("(demo) " + " ".join(cmd[2:]))
+            return
+        self.shutdown_children()
+        rc, _ = sh(cmd, timeout=20)
+        if rc != 0:
+            self.pages = [message("That didn't work", [f"`{' '.join(cmd)}` failed (exit {rc})."])]
+            self.redraw()
+
+    # -- power and macOS ---------------------------------------------------
+
+    def show_power(self) -> None:
+        choices: list[tuple[str, Callable | None]] = [("Turn Off", lambda: self.power("poweroff")),
+                                                      ("Restart", lambda: self.power("reboot"))]
+        shortcuts = {"p": 0, "r": 1}
+        if self.macos_mode in ("grub", "option"):
+            shortcuts["o"] = len(choices)
+            choices.append(("Restart into macOS\u2026", self.ask_macos))
+        choices.append(("Cancel", None))
+        self.open(Choice("power", "Power", [], choices, icon="power", shortcuts=shortcuts))
+
+    def power(self, verb: str) -> None:
+        self.pages = [Busy("Turning off\u2026" if verb == "poweroff" else "Restarting\u2026", icon="power")]
+        self.redraw()
+        self.root.after(300, lambda: self.system(["sudo", "-n", "/usr/bin/systemctl", verb]))
+
+    def ask_macos(self) -> None:
+        if self.macos_mode == "grub":
+            lines = ["The iMac restarts into macOS High Sierra.", "To come back to ReScreen, restart it again."]
+        else:
+            lines = ["Hold the Option key from the moment the screen goes dark until the disks appear, "
+                     "then pick your macOS disk.", "To come back to ReScreen, restart it again."]
+        self.open(Choice("macos", "Restart into macOS?", lines,
+                         [("Restart into macOS", self.restart_into_macos), ("Cancel", None)], icon="power"))
+
+    def restart_into_macos(self) -> None:
+        self.pages = [Busy("Restarting into macOS\u2026", icon="power")]
+        self.redraw()
+
+        def go() -> None:
+            if self.macos_mode == "grub" and not self.demo:
+                rc, _ = sh(["sudo", "-n", "/usr/sbin/grub-reboot", MACOS_GRUB_ENTRY], timeout=20)
+                if rc != 0:
+                    self.pages = [message("Couldn't set up the restart",
+                                          ["grub-reboot failed. Restart and hold the Option key to pick macOS "
+                                           "instead."])]
+                    self.redraw()
+                    return
+            self.system(["sudo", "-n", "/usr/bin/systemctl", "reboot"])
+        self.root.after(300, go)
+
+    # -- Moonlight and the DVD player --------------------------------------
+
+    def start_session(self, kind: str, host: Host | None, cmd: list[str], log_name: str = "moonlight") -> bool:
+        if self.demo:
+            self.flash(f"(demo) {kind} {host.name if host else ''}")
+            return False
+        child = Child(log_name)
+        if not child.start(cmd):
+            self.open(message("That didn't start", [f"See ~/.local/state/rescreen/{log_name}.log on the iMac."]))
+            return False
+        self.session, self.session_kind, self.session_host = child, kind, host
+        return True
+
+    def host_key(self, n: int) -> None:
+        if n > len(self.hosts):
+            return
+        host = self.hosts[n - 1]
+        if self.session_alive():
+            self.flash("Something is already showing")
+            return
+        self.suppressed.discard(host.name)
+        if host.name in self.paired:
+            self.start_stream(host)
+        else:
+            pin = f"{random.SystemRandom().randrange(10000):04d}"
+            if self.start_session("pair", host, moonlight_pair_cmd(host, pin)) or self.demo:
+                self.open(PairPage(host, pin))
+
+    def cancel_pairing(self) -> None:
+        if self.session_kind == "pair" and self.session_alive():
+            self.session_kind = "cancelled"
+            assert self.session is not None
+            self.session.stop()
+        self.pages = [pg for pg in self.pages if pg.kind != "pair"]
+
+    def start_stream(self, host: Host) -> None:
+        log(f"Showing {host.name} ({host.address})")
+        self.start_session("stream", host, moonlight_stream_cmd(self.cfg, host, self.W, self.H))
+
+    def open_moonlight(self) -> None:
+        if not self.scanner.moonlight_ok:
+            self.flash("Moonlight isn't installed")
+        elif self.session_alive():
+            self.flash("Something is already showing")
+        else:
+            self.start_session("app", None, MOONLIGHT)
+
+    def session_ended(self) -> None:
+        assert self.session is not None and self.session.proc is not None
+        rc = self.session.proc.returncode
+        ran = time.monotonic() - self.session.started
+        kind, host = self.session_kind, self.session_host
+        self.session, self.session_kind, self.session_host = None, "", None
+        log(f"{'DVD player' if kind == 'dvd' else 'Moonlight ' + kind} ended (exit {rc}, {ran:.0f}s)")
+        if kind == "dvd":
+            self.dvd_ended(rc, ran)
+        elif kind == "pair" and host:
+            self.pages = [pg for pg in self.pages if pg.kind != "pair"]
+            if rc == 0:
+                self.paired.add(host.name)
+                self.start_stream(host)
+            else:
+                self.open(message("Pairing didn't finish",
+                                  [f"Check that you typed the code in Sunshine on {host.name}, then press its "
+                                   "number to try again."], icon="pair"))
+        elif kind == "stream" and host:
+            self.suppressed.add(host.name)
+            if rc != 0 and ran < 15:
+                self.paired.discard(host.name)
+                self.open(message(f"Couldn't show {host.name}",
+                                  ["Moonlight couldn't connect. If this iMac was removed in Sunshine, "
+                                   "press the computer's number to pair again.",
+                                   "Details: ~/.local/state/rescreen/moonlight.log"], icon="moonlight"))
+
+    # -- exit --------------------------------------------------------------
+
+    def shutdown_children(self) -> None:
+        if self.session is not None:
+            self.session.stop()
+        self.uxplay.stop()
+
+    def quit(self) -> None:
+        self.shutdown_children()
+        self.root.destroy()
+
+
+def main() -> int:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    cfg = load_config()
+    import tkinter as tk
+    root = tk.Tk(className="rescreen")
+    # Not the AirPlay name: UxPlay finds its own picture window by that name to make
+    # it full screen, and would find this window instead.
+    root.title("ReScreen")
+    app = App(root, cfg, demo=DEMO)
+    log(f"ReScreen started on a {app.W}x{app.H} screen")
+    try:
+        root.mainloop()
+    finally:
+        app.shutdown_children()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

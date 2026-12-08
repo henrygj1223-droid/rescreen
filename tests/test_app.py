@@ -1,0 +1,209 @@
+"""Runs home.App itself (in demo mode) against a stand-in for Tk, pressing keys
+the way someone at the iMac would. Run: python3 -m unittest discover tests"""
+
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "files"))
+sys.path.insert(0, str(ROOT / "tools"))
+import home  # noqa: E402
+import preview  # noqa: E402
+
+try:
+    import PIL  # noqa: F401
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+
+
+class FakeRoot:
+    def __init__(self):
+        self.after_calls = []
+        self.bindings = {}
+
+    def configure(self, **kw): pass
+    def attributes(self, *a): pass
+    def winfo_screenwidth(self): return 1920
+    def winfo_screenheight(self): return 1080
+    def bind(self, event, fn): self.bindings[event] = fn
+    def protocol(self, *a): pass
+    def after(self, ms, fn): self.after_calls.append(fn)
+    def focus_force(self): pass
+    def focus_get(self): return self
+    def winfo_id(self): return 1
+    def wm_frame(self): return "0x2"
+    def destroy(self): pass
+
+
+class FakeCanvas(preview.SvgCanvas):
+    def __init__(self, root, width, height, **kw):
+        super().__init__(width, height)
+
+    def pack(self, **kw): pass
+    def configure(self, **kw): pass
+
+
+class FakeFont:
+    def __init__(self, root=None, font=None):
+        self.f = font
+
+    def measure(self, text):
+        return preview.text_width(text, self.f)
+
+
+def fake_tk_modules():
+    tk = types.ModuleType("tkinter")
+    tk.Tk, tk.Canvas, tk.TclError = FakeRoot, FakeCanvas, Exception
+    font = types.ModuleType("tkinter.font")
+    font.families = lambda root=None: ["Inter", "DejaVu Sans"]
+    font.Font = FakeFont
+    tk.font = font
+    imagetk = types.ModuleType("PIL.ImageTk")
+    imagetk.PhotoImage = lambda im, master=None: preview.SvgImage(im)
+    return {"tkinter": tk, "tkinter.font": font, "PIL.ImageTk": imagetk}
+
+
+class AppTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = {k: sys.modules.get(k) for k in ("tkinter", "tkinter.font", "PIL.ImageTk")}
+        sys.modules.update(fake_tk_modules())
+        self.old = home.STATE_DIR, home.SETUP_DONE, home.CONF_PATH
+        home.STATE_DIR = Path(self.tmp.name)
+        home.SETUP_DONE = home.STATE_DIR / "setup-done"
+        home.CONF_PATH = home.STATE_DIR / "rescreen.conf"
+        home.CONF_PATH.write_text((ROOT / "files" / "rescreen.conf").read_text()
+                                  .replace("@NAME@", "iMac Display").replace("@MACOS_MODE@", "grub"))
+        os.environ["RESCREEN_SETUP"] = "1"
+        self.app = home.App(FakeRoot(), home.load_config(home.CONF_PATH), demo=True)
+        self.app.scanner.join(2)
+        self.app.drives.join(2)
+        self.app.update()
+
+    def tearDown(self):
+        os.environ.pop("RESCREEN_SETUP", None)
+        home.STATE_DIR, home.SETUP_DONE, home.CONF_PATH = self.old
+        for k, v in self.saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        self.tmp.cleanup()
+
+    def press(self, *keys):
+        for k in keys:
+            char = k if len(k) == 1 else " " if k == "space" else ""
+            self.app.on_key(SimpleNamespace(keysym=k, char=char))
+
+    def title(self):
+        return self.app.pages[-1].panel(self.app).title if self.app.pages else ""
+
+    def drawn_text(self):
+        return " ".join(it["opts"]["text"] for it in self.app.canvas.items.values() if it["kind"] == "text")
+
+    def test_setup_then_standby(self):
+        self.assertEqual(self.title(), "Welcome to ReScreen")
+        self.assertIn("Welcome to ReScreen", self.drawn_text())
+        self.press("Return")                                   # Continue
+        self.assertEqual(self.title(), "Name this display")
+        self.press("Down", "Return")                           # Choose a different name...
+        self.assertIsInstance(self.app.pages[-1], home.TextPage)
+        for _ in range(20):
+            self.press("BackSpace")
+        self.press(*"Den", "space", *"iMac", "Return")
+        self.assertEqual(self.app.cfg["display"]["name"], "Den iMac")
+        self.assertTrue(self.app.uxplay_restart)
+        self.assertEqual(self.title(), "Connect to your network")
+        self.press("Return")                                   # Continue (the demo is connected)
+        self.assertEqual(self.title(), "You’re all set")
+        self.press("XF86AudioPlay")                            # Apple Remote play button selects
+        self.assertEqual(self.app.pages, [])
+        self.app.update()
+        text = self.drawn_text()
+        self.assertIn("Den iMac", text)
+        self.assertIn("AirPlay", text)
+        self.assertIn("Built-in SuperDrive", text)
+
+    def test_settings_and_saving(self):
+        self.app.pages.clear()
+        self.app.demo = False                                  # really write the settings file
+        try:
+            self.press("XF86MenuKB")                           # Apple Remote MENU opens settings
+            self.assertEqual(self.title(), "Settings")
+            self.press("Down", "Down", "Return")               # AirPlay code: on
+            pin = self.app.cfg["airplay"]["pin"]
+            self.assertRegex(pin, r"^\d{4}$")
+            self.assertEqual(home.load_config(home.CONF_PATH)["airplay"]["pin"], pin)
+            self.assertIn("# Optional 4-digit code", home.CONF_PATH.read_text())   # comments kept
+            self.press("Down", "Down", "Right")                # screen sleep: 10 -> 15
+            self.assertEqual(home.load_config(home.CONF_PATH)["display"]["sleep_after_minutes"], "15")
+            self.assertEqual(self.app.sleep_after, 15 * 60)
+            self.press("Escape")
+            self.assertEqual(self.app.pages, [])
+        finally:
+            self.app.demo = True
+
+    def test_wifi_from_settings(self):
+        self.app.pages.clear()
+        self.press("s", "Down", "Return")
+        self.assertEqual(self.title(), "Choose a Wi-Fi network")
+        self.press("Down", "Down", "Down", "Return")           # Cafe Guest: open network
+        self.assertEqual(self.title(), "Joining “Cafe Guest”…")
+        for fn in list(self.app.root.after_calls):
+            fn()
+        self.assertEqual(self.title(), "Settings")
+        self.assertIn("Connected to", self.app.toast)
+
+    def test_power_and_macos(self):
+        self.app.pages.clear()
+        self.press("p")
+        self.assertEqual([r.label for r in self.app.pages[-1].panel(self.app).rows],
+                         ["Turn Off", "Restart", "Restart into macOS…", "Cancel"])
+        self.press("o")
+        self.assertEqual(self.title(), "Restart into macOS?")
+        self.press("Escape", "Escape")
+        self.assertEqual(self.app.pages, [])
+
+    def test_volume_and_brightness(self):
+        self.app.pages.clear()
+        self.press("XF86AudioRaiseVolume")
+        self.assertEqual((self.app.toast, self.app.toast_level), ("Volume", 0.4))
+        self.press("Up")
+        self.assertEqual(self.app.toast, "Brightness")
+        self.assertIn("Brightness", self.drawn_text())
+
+    def test_dvd_auto_play(self):
+        self.app.pages.clear()
+        self.assertIsNotNone(self.app.dvd_info())
+        self.app.drives.state, self.app.drives.title = "disc", "Planet Earth"
+        self.app.update()
+        self.assertIn("(demo) dvd", self.app.toast)          # it tried to start the player
+        self.assertIn("“Planet Earth”", self.drawn_text())
+        self.app.dvd_ended(0, 60)                              # stopped by the viewer:
+        self.assertTrue(self.app.dvd_done)                     # no auto-play again until it comes out
+        self.app.drives.state = "none"
+        self.app.update()
+        self.assertFalse(self.app.dvd_done)
+
+    def test_dvd_error_message(self):
+        self.app.pages.clear()
+        self.app.dvd_ended(3, 5)
+        self.assertEqual(self.title(), "Couldn't play this disc")
+        self.press("Return")
+        self.assertEqual(self.app.pages, [])
+
+    @unittest.skipUnless(HAVE_PIL, "needs Pillow")
+    def test_draws_with_pillow(self):
+        self.assertIsNotNone(self.app.painter.art)
+        kinds = {it["kind"] for it in self.app.canvas.items.values()}
+        self.assertIn("image", kinds)
+
+
+if __name__ == "__main__":
+    unittest.main()
