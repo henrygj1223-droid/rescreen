@@ -150,8 +150,10 @@
 <section>
   <h3 class="way-head" style="margin-top:0; font-size:15pt">C&nbsp;&nbsp;On the iMac, with a USB stick <span class="tag">no other computer needed</span></h3>
   <ol class="steps">
-    <li><strong>Copy the <code>rescreen-update</code> folder onto a USB stick.</strong> Most sticks work as they come.
-      If step 5 fails, format the stick as <em>exFAT</em> or <em>MS-DOS (FAT)</em> on your computer and copy it again.</li>
+    <li><strong>Copy the <code>rescreen-update</code> folder onto a USB stick</strong>, at the top of the stick, not inside
+      another folder. Use the <code>rescreen-update</code> folder that has <code>install.sh</code> directly inside it: when
+      Windows unzips, it puts that folder inside another one of the same name. Most sticks work as they come. If step 5
+      fails, format the stick as <em>exFAT</em> or <em>MS-DOS (FAT)</em> on your computer and copy it again.</li>
     <li><strong>Plug the stick and a keyboard into the iMac.</strong></li>
     <li><strong>Open the text screen.</strong> Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>fn</kbd> + <kbd>F2</kbd>
       (on a PC keyboard: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F2</kbd>). The screen turns black and asks <code>login:</code>.
@@ -159,11 +161,16 @@
       you type the password.</li>
     <li><strong>Find the stick:</strong>
 <pre>lsblk -o NAME,SIZE,LABEL</pre>
-      Look for the size of your stick. The iMac's own disk is <code>sda</code>, so the stick is usually <code>sdb</code>.
-      You want the line under it, for example <code>sdb1</code>.</li>
+      Go by the size: the stick is the one as big as your stick. The iMac's own disk is <code>sda</code>, and any other
+      disk shows up too, so the stick may be <code>sdb</code> or <code>sdc</code>. You want the line under it, for example
+      <code>sdb1</code>.</li>
     <li><strong>Open the stick</strong>, using the name you found:
 <pre>sudo mount /dev/sdb1 /mnt</pre>
       Type the password again if it asks.</li>
+    <li><strong>Check the update is there:</strong>
+<pre>ls /mnt/rescreen-update</pre>
+      It should list <code>install.sh</code> and <code>files</code>. If it says <em>No such file or directory</em>, see
+      the box below.</li>
     <li><strong>Run the update:</strong>
 <pre>sudo bash /mnt/rescreen-update/install.sh</pre>
       Then see <a href="#watch">What you'll see</a> below.</li>
@@ -171,22 +178,33 @@
 <pre>sudo umount /mnt</pre>
 <pre>sudo reboot</pre></li>
   </ol>
+  <div class="warn">
+    <span class="label">If step 6 says "No such file or directory"</span>
+    <p>The folder is somewhere else on the stick. See what's there:</p>
+<pre>ls /mnt</pre>
+    <ul>
+      <li><strong>It shows <code>rescreen-update.zip</code>:</strong> the update is still zipped. Unzip it onto the iMac:
+<pre>python3 -m zipfile -e /mnt/rescreen-update.zip ~</pre>
+        Then in step 7, run <code>sudo bash ~/rescreen-update/install.sh</code> instead.</li>
+      <li><strong>It shows <code>rescreen-update</code>, and <code>ls /mnt/rescreen-update</code> shows another
+        <code>rescreen-update</code>:</strong> in step 7, run
+        <code>sudo bash /mnt/rescreen-update/rescreen-update/install.sh</code> instead.</li>
+      <li><strong>Something else:</strong> use the path you see in step 7, in quotes if it has spaces, for example
+        <code>sudo bash "/mnt/My Files/rescreen-update/install.sh"</code>.</li>
+    </ul>
+  </div>
 
   <h3 id="watch" style="font-size:15pt; margin-top:22pt">What you'll see</h3>
   <ul>
     <li>Lines of text scroll by for 10–20 minutes while it downloads and sets things up. A long pause near the
-      middle is the iMac building the DVD library. Leave it alone; it's working.</li>
-    <li>Yellow <em>Warning:</em> lines are fine. It carries on by itself.</li>
-    <li>It ends with <strong>==&gt; All set</strong> and a short summary: the AirPlay name, macOS, and where the settings and logs are.</li>
+      middle is the iMac building the DVD library; leave it alone. Yellow <em>Warning:</em> lines are fine.</li>
+    <li>It ends with <code>==&gt; All set</code> and a short summary: the AirPlay name, macOS, and where the settings and logs are.</li>
     <li>After the restart, the <strong>setup assistant</strong> appears once. Press <kbd>Enter</kbd> through it, or choose
       <em>Skip setup</em>. Your name and network are already set.</li>
+    <li><strong>If it stops before <em>All set</em>,</strong> the last lines say why. Most often it's the internet: check
+      the iMac's connection and run the same command again; that's always safe. If it stops again, take a photo of the
+      screen and see <a href="#help">section 4</a>.</li>
   </ul>
-  <div class="warn">
-    <span class="label">If it stops before "All set"</span>
-    <p>The last lines say why. Most often it's the internet: check the iMac's connection and run the same command again.
-    It's safe to run as many times as you like. If it stops again, take a photo of the screen and see
-    <a href="#help">section 4</a>.</p>
-  </div>
 </section>
 
 <!-- ============================== 3 ============================== -->
