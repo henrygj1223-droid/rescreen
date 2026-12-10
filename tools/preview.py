@@ -9,7 +9,7 @@ differ slightly from the real screen.
 
     python3 tools/preview.py out.svg [--size 2560x1440] [--screen NAME] [--toast TEXT]
 
-Screens: standby, standby-disc, standby-nodvd, settings, settings-fans, setup, setup-name,
+Screens: standby, standby-disc, standby-nodvd, settings, settings-fans, update, setup, setup-name,
 setup-network, setup-done, wifi, password, power, pair, message.
 """
 
@@ -276,7 +276,7 @@ class FakeApp:
         pass
 
 
-SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "setup", "setup-name", "setup-network",
+SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "update", "setup", "setup-name", "setup-network",
            "setup-done", "wifi", "password", "power", "pair", "message"]
 
 
@@ -314,6 +314,17 @@ def page_for(screen: str, app: FakeApp):
                             ["The disc may be scratched or dirty, or not a DVD film.",
                              "A DVD from another region of the world may not play in this drive.",
                              "Details: ~/.local/state/rescreen/dvd.log"], icon="dvd")
+    if screen == "update":
+        app.pages = []
+        app.version = "2.3"
+        shown = []
+        app.open, app.close = shown.append, lambda page: None
+        saved, home.log = home.log, lambda msg: None
+        try:
+            home.App.update_checked(app, None, ("ok", "v2.4"))      # the real screen, with GitHub's answer
+        finally:
+            home.log = saved
+        return shown[-1]
     return None
 
 

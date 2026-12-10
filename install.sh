@@ -215,6 +215,8 @@ install -m 0644 "$FILES/rescreen-firstboot.service" /etc/systemd/system/rescreen
 install -m 0755 "$FILES/update.py" "$LIB/update.py"
 install -m 0644 "$FILES/rescreen-update.service" /etc/systemd/system/rescreen-update.service
 install -m 0644 "$FILES/rescreen-update.timer" /etc/systemd/system/rescreen-update.timer
+# ...and when asked for, in Settings -> Check for updates.
+install -m 0644 "$FILES/rescreen-update-now.service" /etc/systemd/system/rescreen-update-now.service
 # Fan control: keeps the hard drive fan quiet (see fans.py).
 install -m 0755 "$FILES/fans.py" "$LIB/fans.py"
 install -m 0644 "$FILES/rescreen-fans.service" /etc/systemd/system/rescreen-fans.service
@@ -275,10 +277,12 @@ polkit.addRule(function(action, subject) {
 EOF
 chmod 0644 /etc/polkit-1/rules.d/50-rescreen.rules
 
-# The display user may power off, restart, and restart into macOS - nothing else.
+# The display user may power off, restart, restart into macOS, and start an update
+# of ReScreen from its releases - nothing else.
 cat > /etc/sudoers.d/rescreen <<EOF
-# ReScreen: let the display screen turn the iMac off, restart it, or restart into macOS.
-$KIOSK_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/grub-reboot rescreen-macos
+# ReScreen: let the display screen turn the iMac off, restart it, restart into macOS,
+# or install a new ReScreen release now (Settings -> Check for updates).
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/grub-reboot rescreen-macos, /usr/bin/systemctl start --no-block rescreen-update-now.service
 EOF
 chmod 0440 /etc/sudoers.d/rescreen
 visudo -cf /etc/sudoers.d/rescreen >/dev/null || { rm -f /etc/sudoers.d/rescreen; die "sudoers rule was invalid"; }

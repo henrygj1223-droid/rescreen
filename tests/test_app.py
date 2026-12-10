@@ -160,6 +160,82 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.title(), "Settings")
         self.assertIn("Connected to", self.app.toast)
 
+    def check_for_updates(self, latest, started=(0, "", "")):
+        """Settings -> Check for updates, with GitHub's answer and sudo's result made up."""
+        calls = []
+
+        def fake_latest(repo):
+            calls.append(repo)
+            if isinstance(latest, Exception):
+                raise latest
+            return latest
+        saved = home.update.latest_release, home.sh_full
+        home.update.latest_release = fake_latest
+        home.sh_full = lambda cmd, timeout=5: calls.append(cmd) or started
+        self.app.pages.clear()
+        self.app.demo = False
+        try:
+            self.press("s")
+            page = self.app.pages[-1]
+            page.sel = [i for i, _ in page.items(self.app)].index("check_updates")
+            self.press("Return")
+            self.assertEqual(self.title(), "Checking for updates…")
+            for t, _, _ in list(self.app.jobs):
+                t.join(5)
+            for fn in list(self.app.root.after_calls):
+                fn()
+        finally:
+            home.update.latest_release, home.sh_full = saved
+        return calls
+
+    def test_check_for_updates_finds_one(self):
+        try:
+            calls = self.check_for_updates("v9.0")
+            self.assertEqual(calls[0], "henrygj1223-droid/rescreen")
+            self.assertEqual(self.title(), "ReScreen 9.0 is available")
+            saved = home.sh_full
+            home.sh_full = lambda cmd, timeout=5: calls.append(cmd) or (0, "", "")
+            try:
+                self.press("Return")                               # Install now
+            finally:
+                home.sh_full = saved
+            self.assertEqual(calls[-1], home.UPDATE_NOW)
+            self.assertEqual(self.app.pages, [])                   # the standby screen shows the progress
+            self.assertIn("Updating ReScreen to 9.0", self.app.toast)
+        finally:
+            self.app.demo = True
+
+    def test_check_for_updates_up_to_date(self):
+        try:
+            self.check_for_updates("v" + self.app.version)
+            self.assertEqual(self.title(), "ReScreen is up to date")
+            self.press("Return")
+            self.assertEqual(self.title(), "Settings")             # OK goes back to the settings
+        finally:
+            self.app.demo = True
+
+    def test_check_for_updates_offline(self):
+        try:
+            self.check_for_updates(home.update.UpdateError("https://api.github.com/…: Temporary failure"))
+            self.assertEqual(self.title(), "Couldn't check for updates")
+            self.assertIn("Temporary failure", " ".join(self.app.pages[-1].panel(self.app).lines))
+        finally:
+            self.app.demo = True
+
+    def test_update_that_cant_start(self):
+        try:
+            self.check_for_updates("v9.0")
+            saved = home.sh_full
+            home.sh_full = lambda cmd, timeout=5: (1, "", "sudo: a password is required")
+            try:
+                self.press("Return")
+            finally:
+                home.sh_full = saved
+            self.assertEqual(self.title(), "Couldn't start the update")
+            self.assertIn("update.py --now", " ".join(self.app.pages[-1].panel(self.app).lines))
+        finally:
+            self.app.demo = True
+
     def test_power_and_macos(self):
         self.app.pages.clear()
         self.press("p")

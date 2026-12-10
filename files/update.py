@@ -14,6 +14,9 @@ By hand:
     sudo python3 /usr/local/lib/rescreen/update.py --check   # is there an update?
     sudo python3 /usr/local/lib/rescreen/update.py --now     # install it now, even if
                                                               # automatic updates are off
+
+Settings -> Check for updates on the iMac starts rescreen-update-now.service, which runs
+this with --asked: install now, then restart the screen once nothing is showing.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import contextlib
+import fcntl
 import json
 import os
 import shutil
@@ -37,6 +41,7 @@ LIB = Path("/usr/local/lib/rescreen")
 CONF = Path("/etc/rescreen.conf")
 VERSION_FILE = LIB / "version"
 STATUS = Path("/run/rescreen-update")            # shown on the standby screen
+LOCK = Path("/run/rescreen-update.lock")         # held while installing: one update at a time
 LOG = Path("/var/log/rescreen-update.log")
 WORK = Path("/var/cache/rescreen-update")
 DEFAULT_REPO = "henrygj1223-droid/rescreen"
@@ -208,6 +213,20 @@ def set_status(text: str) -> None:
         STATUS.chmod(0o644)
 
 
+def lock(path: Path | None = None):
+    """An open, locked file while this is the only update installing; None if another one is.
+
+    The nightly update and one asked for in the settings could otherwise run at the same time.
+    The lock goes when the file is closed, or when this program ends."""
+    f = open(path or LOCK, "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
 def install(src: Path) -> bool:
     log(f"Installing from {src} (its output is in /var/log/rescreen-install.log)")
     try:
@@ -232,10 +251,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="only say whether there's an update (exit 10 if so)")
     ap.add_argument("--now", action="store_true",
                     help="install now: don't wait for the screen to be free, even if automatic updates are off")
+    ap.add_argument("--asked", action="store_true",
+                    help="asked for in the settings: install now, even if automatic updates are off, "
+                         "and restart the screen once nothing is showing")
     a = ap.parse_args(argv)
 
     automatic, repo = load_settings()
-    if not (automatic or a.check or a.now):
+    if not (automatic or a.check or a.now or a.asked):
         log("Automatic updates are off (Settings, or [updates] in /etc/rescreen.conf)")
         return 0
     installed = installed_version()
@@ -253,9 +275,15 @@ def main(argv: list[str] | None = None) -> int:
     if os.geteuid() != 0:
         print("Run this as root: sudo python3 " + __file__, file=sys.stderr)
         return 2
+    held = lock()
+    if held is None:
+        log("Another update is already being installed")
+        return 0
+    if a.asked:
+        log("Asked for in the settings")
 
     with status(f"Updating ReScreen to {norm(tag)} in the background"):
-        if not a.now and not wait_until_free(WAIT_TO_INSTALL):
+        if not (a.now or a.asked) and not wait_until_free(WAIT_TO_INSTALL):
             log("The screen stayed busy; trying again next time")
             return 0
         WORK.mkdir(parents=True, exist_ok=True)

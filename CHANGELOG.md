@@ -1,5 +1,16 @@
 # Changes
 
+## 2.4 (9 December 2026)
+
+**New: Settings → Check for updates.** It asks GitHub for the newest release. If there's a newer one,
+*Install now* installs it straight away (even with automatic updates off), while the standby screen
+shows the progress; the screen restarts by itself once nothing is showing. If the iMac can't reach
+GitHub, it says so.
+- `rescreen-update-now.service` runs `update.py --asked`; the display user may start it through sudo,
+  and nothing else new.
+- The updater now holds a lock while installing, so the nightly update and one asked for in the
+  settings never run at the same time.
+
 ## 2.3 (9 December 2026)
 
 **New: fan control** ("Fan controller to keep the fan speeds down", reported 8 December 2026).

@@ -131,6 +131,23 @@ class Main(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(any("up to date" in c for c in calls))
 
+    def test_asked_in_the_settings(self):
+        # Settings -> Check for updates installs even with automatic updates off
+        rc, calls = self.run_main(["--asked"], automatic=False)
+        self.assertTrue(any("2.0 -> 2.1" in c for c in calls))
+        if update.os.geteuid() != 0:
+            self.assertEqual(rc, 2)                      # (stops at "run this as root" in a test)
+
+    def test_one_update_at_a_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            first = update.lock(Path(d) / "lock")
+            self.assertIsNotNone(first)
+            self.assertIsNone(update.lock(Path(d) / "lock"))     # the nightly one finds it taken
+            first.close()
+            again = update.lock(Path(d) / "lock")
+            self.assertIsNotNone(again)
+            again.close()
+
     def test_check_finds_an_update(self):
         rc, calls = self.run_main(["--check"], automatic=False)
         self.assertEqual(rc, 10)

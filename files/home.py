@@ -39,6 +39,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dvdplayer  # noqa: E402  (drive, disc and volume helpers; VLC itself only loads in the player)
 import fans  # noqa: E402  (fan speeds for the settings page; fans.py itself runs as a service)
+import update  # noqa: E402  (Check for updates asks GitHub the way the updater does; it installs as root)
 
 CONF_PATH = Path(os.environ.get("RESCREEN_CONF", "/etc/rescreen.conf"))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rescreen"
@@ -46,6 +47,7 @@ SETUP_DONE = STATE_DIR / "setup-done"
 LIB_DIR = Path(__file__).resolve().parent
 # Written by the automatic updater (update.py) while it works, shown on the standby screen.
 UPDATE_STATUS = Path("/run/rescreen-update")
+UPDATE_NOW = ["sudo", "-n", "/usr/bin/systemctl", "start", "--no-block", "rescreen-update-now.service"]
 MOONLIGHT_APP_ID = "com.moonlight_stream.Moonlight"
 MOONLIGHT = shlex.split(os.environ.get("RESCREEN_MOONLIGHT", f"flatpak run {MOONLIGHT_APP_ID}"))
 DEMO = os.environ.get("RESCREEN_DEMO") == "1"
@@ -756,6 +758,7 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
                   ("fan_speeds", Row("Fan speeds", fan_speeds or "Unknown"))]
     items += [("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
               ("version", Row("ReScreen version", version)),
+              ("check_updates", Row("Check for updates", "", True)),
               ("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
     return items
 
@@ -1816,6 +1819,8 @@ class SettingsPage(Page):
             elif item == "eject":
                 app.close(self)
                 app.eject()
+            elif item == "check_updates":
+                app.check_for_updates()
             elif item == "setup":
                 app.close(self)
                 app.open(SetupPage())
@@ -2274,6 +2279,69 @@ class App:
         log(f"Playing the DVD in {self.drive.device}")
         self.start_session("dvd", None, [sys.executable, str(LIB_DIR / "dvdplayer.py"),
                                           "--device", self.drive.device], log_name="dvd")
+
+    # -- updates ------------------------------------------------------------
+
+    def check_for_updates(self) -> None:
+        """Settings -> Check for updates: ask GitHub for the newest release, and offer to install it."""
+        already = update_status()
+        if already:
+            self.open(message("Already updating", [already + "."], icon="rescreen"))
+            return
+        page = Busy("Checking for updates\u2026", ["Asking GitHub for the newest version of ReScreen."],
+                    icon="rescreen")
+        self.open(page)
+        repo = self.cfg["updates"].get("repository", "").strip() or update.DEFAULT_REPO
+
+        def ask() -> tuple[str, str]:
+            if self.demo:
+                time.sleep(0.6)
+                return ("ok", "v9.9")
+            try:
+                return ("ok", update.latest_release(repo))
+            except update.UpdateError as e:
+                return ("error", str(e))
+            except Exception as e:  # noqa: BLE001  (anything at all: say so on screen)
+                return ("error", f"{type(e).__name__}: {e}")
+        self.background(ask, lambda result: self.update_checked(page, result))
+
+    def update_checked(self, page: Page, result: object) -> None:
+        self.close(page)
+        kind, value = result if isinstance(result, tuple) else ("error", "no answer")
+        if kind != "ok":
+            log(f"Couldn't check for updates: {value}")
+            self.open(message("Couldn't check for updates",
+                              ["The iMac couldn't reach GitHub, where new versions come from. Check its network "
+                               "connection, then try again.", f"Details: {value}"], icon="rescreen"))
+            return
+        if not update.is_newer(value, self.version):
+            log(f"Checked for updates: {self.version} is the newest ({value})")
+            self.open(message("ReScreen is up to date",
+                              [f"This iMac has version {self.version}, the newest."], icon="rescreen"))
+            return
+        new = update.norm(value)
+        log(f"Checked for updates: {new} is available")
+        self.open(Choice("update", f"ReScreen {new} is available",
+                         [f"This iMac has version {self.version}.",
+                          "Installing takes 10 to 20 minutes, while the standby screen shows. Then the screen "
+                          "restarts by itself. Your settings are kept."],
+                         [("Install now", lambda: self.install_update(new)), ("Not now", None)], icon="rescreen"))
+
+    def install_update(self, new: str) -> None:
+        self.pages = []
+        if self.demo:
+            self.flash(f"(demo) installing {new}")
+            return
+        rc, _, err = sh_full(UPDATE_NOW, timeout=20)
+        if rc != 0:
+            log(f"Couldn't start the update: exit {rc} {err.strip()}")
+            self.open(message("Couldn't start the update",
+                              ["Try again after the next restart. Or, on the text screen (Control-Option-fn-F2), "
+                               "type: sudo python3 /usr/local/lib/rescreen/update.py --now",
+                               f"Details: {err.strip() or f'exit {rc}'}"], icon="rescreen"))
+            return
+        log(f"Installing {new}, as asked in the settings")
+        self.flash(f"Updating ReScreen to {new}\u2026", 4)
 
     def eject(self) -> None:
         if self.drive is None:

@@ -408,7 +408,8 @@ class FakeApp:
             self.pages.remove(page)
 
     def __getattr__(self, name):
-        if name in ("change_setting", "rename", "open_wifi", "finish_setup", "join_wifi", "cancel_pairing"):
+        if name in ("change_setting", "rename", "open_wifi", "finish_setup", "join_wifi", "cancel_pairing",
+                    "check_for_updates"):
             return lambda *a, **k: self.calls.append((name, a))
         raise AttributeError(name)
 
@@ -444,6 +445,16 @@ class Pages(unittest.TestCase):
         self.assertEqual(page.panel(app).rows[page.sel].label, "Display name")
         self.press(app, page, "XF86MenuKB")
         self.assertEqual(app.pages, [])
+
+    def test_check_for_updates_row(self):
+        app, page = FakeApp(), home.SettingsPage()
+        ids = [i for i, _ in page.items(app)]
+        self.assertEqual(ids[ids.index("version") + 1], "check_updates")
+        app.open(page)
+        page.sel = ids.index("check_updates")
+        self.press(app, page, "Return")
+        self.assertEqual(app.calls, [("check_for_updates", ())])
+        self.assertEqual(app.pages, [page])                       # the settings stay open underneath
 
     def test_eject_from_settings(self):
         """The Apple Remote has no eject button, and not every keyboard has one."""

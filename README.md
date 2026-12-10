@@ -187,6 +187,12 @@ sudo python3 /usr/local/lib/rescreen/update.py --now
 `--check` only says whether there's an update; `--now` installs it straight away. What happened is in
 `/var/log/rescreen-update.log`.
 
+**From the settings (2.4 and later).** Settings → *Check for updates* asks GitHub for the newest
+release. If there's a newer one, *Install now* starts `rescreen-update-now.service` (the display user
+may start that one service through sudo, nothing else), which installs it straight away, even with
+automatic updates off, and restarts the screen once nothing is showing. A lock keeps it and the nightly
+update from running at the same time.
+
 **By hand.** Needed once to get from 2.0 to 2.1. The [update guide](docs/ReScreen-Update-Guide.pdf) walks through it step by step (on the iMac
 straight from GitHub, from another computer, or with a USB stick) and lists what to try afterwards.
 
@@ -359,9 +365,9 @@ version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md
 doesn't work, the logs above say what happened.
 
 Every change is also checked on a normal Linux PC:
-- `python3 -m unittest discover tests`: 93 tests. They cover the parsers, the settings file, the
+- `python3 -m unittest discover tests`: 100 tests. They cover the parsers, the settings file, the
   pages and their keys, the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
-  picture is made to fill the screen, the updater, the fan control on a pretend iMac (its fan and
+  picture is made to fill the screen, the updater and Check for updates, the fan control on a pretend iMac (its fan and
   temperature files, including hot, unreadable and missing ones), and the whole screen program running in demo mode against a
   stand-in for Tk, with keys pressed as someone at the iMac would.
 - `tools/preview.py` draws the real drawing code to an image; the pictures in `docs/images` come from it.
@@ -419,6 +425,7 @@ The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-U
 | `files/grub-macos` | Boot menu entry for macOS High Sierra |
 | `files/firstboot.sh`, `files/rescreen-firstboot.service` | First start-up: network setup, and a Moonlight retry if its download failed |
 | `files/update.py`, `files/rescreen-update.service`, `files/rescreen-update.timer` | Automatic updates from GitHub releases, once a day |
+| `files/rescreen-update-now.service` | An update asked for in Settings → *Check for updates* |
 | `files/fans.py`, `files/rescreen-fans.service` | Fan control: keeps the hard drive fan quiet ([Fans](#fans)) |
 | `files/VERSION` | This version's number; the iMac shows it in Settings |
 | `CHANGELOG.md` | What changed in each version |

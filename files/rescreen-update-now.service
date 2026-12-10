@@ -1,0 +1,11 @@
+[Unit]
+Description=ReScreen update, asked for in the settings
+Documentation=https://github.com/henrygj1223-droid/rescreen
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Installs now, then restarts the screen once nothing is showing (see update.py).
+ExecStart=/usr/bin/python3 /usr/local/lib/rescreen/update.py --asked
+TimeoutStartSec=15h
