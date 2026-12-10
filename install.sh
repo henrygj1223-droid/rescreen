@@ -336,6 +336,17 @@ fi
 # Thunderbolt cable, where the hardware allows it.
 printf '%s\n' hid_appleir thunderbolt_net > /etc/modules-load.d/rescreen.conf
 
+# The iMac's SuperDrive loads discs through a slot. When a program opens a drive
+# whose "tray" is open, the kernel closes the tray first (dev.cdrom.autoclose);
+# on a slot-loading drive that pulls a disc that was just ejected back in.
+cat > /etc/udev/rules.d/60-rescreen-cdrom.rules <<'EOF'
+# ReScreen: never pull an ejected disc back into the slot.
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="sr[0-9]*", RUN+="/bin/sh -c 'echo 0 > /proc/sys/dev/cdrom/autoclose'"
+EOF
+if [ "$IN_INSTALLER" != 1 ] && [ -w /proc/sys/dev/cdrom/autoclose ]; then
+    echo 0 > /proc/sys/dev/cdrom/autoclose || true
+fi
+
 systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer >/dev/null
 [ "$IN_INSTALLER" = 1 ] || systemctl start rescreen-update.timer >/dev/null 2>&1 || true
 

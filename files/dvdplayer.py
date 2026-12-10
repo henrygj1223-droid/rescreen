@@ -30,6 +30,7 @@ must import without VLC or Tk installed.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import os
 import re
@@ -149,20 +150,42 @@ def disc_label(device: str) -> str:
     return pretty_label(r.stdout.strip()) if r.returncode == 0 else ""
 
 
-def eject(device: str) -> bool:
-    try:
-        fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+def eject(device: str, tries: int = 8, wait: float = 0.5, sleep=time.sleep) -> tuple[bool, str]:
+    """Eject the disc. Returns (ejected, what went wrong).
+
+    The kernel refuses (EBUSY) while another program still has the drive open, for
+    example a DVD player that is closing, so that is retried for a few seconds.
+    Then util-linux's eject, which also tries the drive's own SCSI commands."""
+    problems = []
+    for attempt in range(tries):
+        try:
+            fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as e:
+            problems.append(f"open: {e.strerror}")
+            break
         try:
             fcntl.ioctl(fd, CDROMEJECT, 0)
-            return True
+            return True, f"after {attempt} retries" if attempt else ""
+        except OSError as e:
+            err = e
         finally:
             os.close(fd)
-    except OSError:
-        pass
+        if err.errno != errno.EBUSY:
+            problems.append(f"CDROMEJECT: {err.strerror}")
+            break
+        if attempt == tries - 1:
+            problems.append("CDROMEJECT: the drive stayed busy")
+        else:
+            sleep(wait)
     try:
-        return subprocess.run(["eject", device], capture_output=True, timeout=15).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        r = subprocess.run(["eject", device], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        problems.append(f"eject: {e}")
+    else:
+        if r.returncode == 0:
+            return True, "with the eject command"
+        problems.append("eject: " + ((r.stderr or r.stdout).strip() or f"exit {r.returncode}"))
+    return False, "; ".join(problems)
 
 
 def have_libdvdcss() -> bool:
@@ -434,7 +457,8 @@ class Player:
         except Exception:
             pass
         if eject_disc:
-            eject(self.device)
+            ok, why = eject(self.device)
+            log("ejected" + (f" ({why})" if why else "") if ok else f"couldn't eject: {why}")
         self.root.destroy()
 
 

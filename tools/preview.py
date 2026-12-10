@@ -259,6 +259,7 @@ class FakeApp:
     def __init__(self, cfg: configparser.ConfigParser, dvd: bool = True):
         self.cfg, self.demo, self._dvd = cfg, True, dvd
         self.version = home.read_version(Path(__file__).resolve().parent.parent / "files")
+        self.disc = "none"
         self.scanner = FakeScanner()
         self.links = home.demo_links()
 

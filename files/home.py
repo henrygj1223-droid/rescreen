@@ -343,7 +343,26 @@ def uxplay_cmd(cfg: configparser.ConfigParser, width: int, height: int) -> list[
         cmd += ["-pin", pin]
     elif pin:
         log(f"Ignoring AirPlay pin '{pin}': it must be 4 digits")
-    return cmd + shlex.split(a.get("extra_args", ""))
+    extra = shlex.split(a.get("extra_args", ""))
+    cmd += extra
+    # Last, because -avdec (a troubleshooting option) resets UxPlay's converter.
+    if not {"-vc", "-v4l2"} & set(extra):
+        cmd += ["-vc", fill_converter(width, height)]
+    return cmd
+
+
+def fill_converter(width: int, height: int) -> str:
+    """UxPlay's video converter, extended to pad every picture to the whole screen.
+
+    A video window starts at the size of the picture. An iPhone held upright sends a
+    narrow picture (about 500 x 1080), and on the iMac its window stayed that size
+    in the corner, with the standby screen beside it, whatever the window manager
+    was asked. So the picture itself is made screen-sized first: scaled to fit
+    without stretching and centred, with black bars (videoscale's add-borders).
+    The window then starts out covering the screen. A Mac's 1920 x 1080 picture
+    passes through unchanged."""
+    return (f"videoconvert ! videoscale add-borders=true ! "
+            f"video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1")
 
 
 # UxPlay titles its picture window with the AirPlay name. GStreamer's own
@@ -484,6 +503,11 @@ def standby_action(keysym: str) -> str:
 
 # ---------------------------------------------------------------------------
 # What the screen shows (plain data, built by make_view and the pages)
+
+# Not every Apple keyboard has an Eject key (newer ones have a lock key there),
+# and the Apple Remote has none, so E and Settings -> Eject the disc work too.
+EJECT_HINT = "Press E or \u23cf to take it out, or use Settings."
+DISC_IN = ("disc", "audio", "busy")
 
 @dataclass
 class Line:
@@ -653,11 +677,11 @@ def make_view(cfg: configparser.ConfigParser, *, now: datetime.datetime, links: 
             d_lines = [Line(f"\u201c{dvd.title}\u201d" if dvd.title else "A disc is in the drive.",
                             size=34, weight="semibold", gap=22),
                        Line("Press D, or Play on the Apple Remote.", number="\u25b6"),
-                       Line("Press the Eject key to take it out.", color=MUTED, size=26)]
+                       Line(EJECT_HINT, color=MUTED, size=26)]
             d_status = ("Ready to play", GOOD)
         elif dvd.state == "audio":
             d_lines = [Line("That's a music CD. ReScreen plays DVD films."),
-                       Line("Press the Eject key to take it out.", color=MUTED, size=26)]
+                       Line(EJECT_HINT, color=MUTED, size=26)]
             d_status = ("Music CD", WARN)
         elif dvd.state == "busy":
             d_lines = [Line("Reading the disc\u2026")]
@@ -683,6 +707,8 @@ def make_view(cfg: configparser.ConfigParser, *, now: datetime.datetime, links: 
         status = ("Ready", GOOD)
 
     keys = [("S", "Settings"), ("M", "Moonlight"), ("\u2191\u2193", "Brightness"), ("P", "Power")]
+    if dvd is not None and dvd.state in DISC_IN:
+        keys.insert(2, ("E", "Eject"))
     return View(name=name, status=status[0], status_color=status[1],
                 clock=format_clock(now, cfg["display"].get("clock", "12h")),
                 date=f"{now:%A}, {now:%B} {now.day}", cards=cards,
@@ -697,7 +723,7 @@ def on_off(v: bool) -> str:
 
 
 def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
-                   version: str = "") -> list[tuple[str, Row]]:
+                   version: str = "", has_disc: bool = False) -> list[tuple[str, Row]]:
     """The rows of the settings page, as (id, Row)."""
     d, a, m = cfg["display"], cfg["airplay"], cfg["moonlight"]
     pin = a.get("pin", "").strip()
@@ -719,6 +745,8 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
                                      else "The computer"))]
     if has_dvd:
         items.append(("dvd_auto", Row("Play DVDs when inserted", on_off(cfg["dvd"].getboolean("auto_play")))))
+        if has_disc:
+            items.append(("eject", Row("Eject the disc")))
     items += [("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
               ("version", Row("ReScreen version", version)),
               ("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
@@ -1748,7 +1776,8 @@ class SettingsPage(Page):
         self.sel = 0
 
     def items(self, app: App) -> list[tuple[str, Row]]:
-        return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled(), version=app.version)
+        return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled(), version=app.version,
+                              has_disc=app.disc in DISC_IN)
 
     def panel(self, app: App) -> Panel:
         items = self.items(app)
@@ -1775,6 +1804,9 @@ class SettingsPage(Page):
                 app.rename()
             elif item == "wifi":
                 app.open_wifi()
+            elif item == "eject":
+                app.close(self)
+                app.eject()
             elif item == "setup":
                 app.close(self)
                 app.open(SetupPage())
@@ -2210,7 +2242,7 @@ class App:
             self.flash("Playing a DVD" if self.session_kind == "dvd" else "Close Moonlight first")
             return
         if self.disc == "audio":
-            self.open(message("That's a music CD", ["ReScreen plays DVD films. Press the Eject key to take "
+            self.open(message("That's a music CD", ["ReScreen plays DVD films. Press E or \u23cf to take "
                                                     "the CD out."], icon="dvd"))
             return
         if self.disc == "busy":
@@ -2225,14 +2257,29 @@ class App:
 
     def eject(self) -> None:
         if self.drive is None:
+            log("Eject: there's no DVD drive")
+            self.flash("There's no DVD drive")
             return
         device = self.drive.device
+        log(f"Ejecting the disc in {device}")
         if self.session_kind == "dvd" and self.session_alive():
             assert self.session is not None
-            self.session.stop()
+            self.session.stop()                # waits until the player has let go of the drive
         self.flash("Ejecting\u2026", 2)
         if not self.demo:
-            threading.Thread(target=dvdplayer.eject, args=(device,), daemon=True).start()
+            self.background(lambda: dvdplayer.eject(device), self.ejected)
+
+    def ejected(self, result: object) -> None:
+        ok, why = result if isinstance(result, tuple) else (False, "no answer")
+        if ok:
+            log("The disc was ejected" + (f" ({why})" if why else ""))
+            return
+        log(f"Couldn't eject the disc: {why}")
+        self.open(message("Couldn't eject the disc", [
+            "The drive didn't let go of it. Wait a few seconds and press E again.",
+            "If it stays in: restart the iMac and hold down the mouse or trackpad button as it starts. "
+            "The disc comes out.",
+            "Details: ~/.local/state/rescreen/home.log"], icon="dvd"))
 
     def dvd_ended(self, rc: int | None, ran: float) -> None:
         if rc == dvdplayer.EXIT_DONE:

@@ -36,10 +36,10 @@
 <div class="band">
   <div class="eyebrow">ReScreen · December 2026</div>
   <h1>Updating ReScreen</h1>
-  <p>What's new in version 2.1, how to put it on the iMac, and what to try afterwards.</p>
+  <p>What's new in version 2.2, how to put it on the iMac, and what to try afterwards.</p>
   <div class="facts">
     <div><b>10 to 20 minutes</b>Mostly the iMac downloading. Your settings are kept, and macOS isn't touched.</div>
-    <div><b>The last time by hand</b>From 2.1 on, the iMac installs new versions by itself, at night.</div>
+    <div><b>Already on 2.1?</b>Then skip this: the iMac installs 2.2 by itself, at night. Settings shows the version.</div>
     <div><b>Three ways</b>On the iMac straight from GitHub, from your own computer, or with a USB stick.</div>
   </div>
 </div>
@@ -47,17 +47,21 @@
 <!-- ============================== 1 ============================== -->
 <section>
   <h2><span class="num">1</span>What's new</h2>
-  <p class="lede">Your bug list, and what version 2.1 does about each item.</p>
+  <p class="lede">Your bug list, and what version 2.2 does about each item.</p>
   <table>
     <thead><tr><th style="width:27%">You reported</th><th>What it does now</th></tr></thead>
-    <tr><td>Mobile mirroring still in a separate window <span style="color:var(--muted)">(12/8/26)</span></td><td>An iPhone's or
-      iPad's picture fills the screen, with black bars at the sides, and the standby screen no longer shows around it.
-      ReScreen first asks for full screen; if the window stays small, ReScreen takes it over and places it over the whole
-      screen itself. If it ever happens again, the iMac's notes now record the window's size (see section 4).</td></tr>
+    <tr><td>Mobile mirroring still in a separate window <span style="color:var(--muted)">(12/8/26)</span></td><td>Thanks for
+      the photo. 2.1 tried to stretch the narrow iPhone window afterwards, and that didn't work. Now the picture itself
+      is made screen-sized before it's shown: fitted without stretching, centred, with black bars at the sides. Its
+      window starts out covering the whole screen, so the standby screen can't show beside it.</td></tr>
     <tr><td>Auto updater</td><td>Once a day, around 4 in the morning, the iMac checks GitHub for a new version. If there is
       one, it waits until nothing is showing, installs it, and restarts the screen, which takes about a minute. The standby
       screen says so while it happens. Settings → <em>Automatic updates</em> turns it off; Settings → <em>ReScreen
       version</em> shows the version.</td></tr>
+    <tr><td>Disc will not eject <span style="color:var(--muted)">(12/9/26)</span></td><td><kbd>E</kbd> ejects too, and the
+      screen now says so: newer Apple keyboards have no Eject key, and the remote has none. With the remote:
+      <span class="btn">MENU</span>, then <em>Eject the disc</em>. Ejecting waits until the DVD player has let go of the drive,
+      and the drive no longer pulls the disc back in. If it still won't come out, the screen says what to do.</td></tr>
   </table>
   <p>Everything from your first list (the DVD player, the Apple Remote, the new look, the pointer that hides) came in
   2.0 and is already on the iMac. Section 3 has checks for those too.</p>
@@ -201,13 +205,15 @@
   <h2 style="margin-top:22pt"><span class="num">3</span>After the update: try these</h2>
   <p class="lede">The two new items first, then the rest of your first list. Tick what works; note what doesn't.</p>
 
-  <h3>New in 2.1</h3>
+  <h3>New in 2.2</h3>
   <ul class="check">
     <li>Mirror an iPhone (Control Center → Screen Mirroring → <em>iMac Display</em>). The picture fills the screen from top
-      to bottom in one piece, with black bars at the sides: no separate window, and no standby screen around it. Try an
-      iPad too.</li>
+      to bottom in one piece, with black bars at the sides: no separate window, and no standby screen beside it. Turn
+      the iPhone sideways: it fills the width. Try an iPad too.</li>
+    <li>With a disc in, press <kbd>E</kbd>. The disc comes out and stays out. Put it back, then try
+      <span class="btn">MENU</span> on the remote → <em>Eject the disc</em>.</li>
     <li>Settings (<kbd>S</kbd>, or <span class="btn">MENU</span> on the remote), at the bottom: <em>Automatic updates</em>
-      says <em>On</em> and <em>ReScreen version</em> says <em>2.1</em>.</li>
+      says <em>On</em> and <em>ReScreen version</em> says <em>2.2</em>.</li>
   </ul>
 
   <h3>AirPlay</h3>

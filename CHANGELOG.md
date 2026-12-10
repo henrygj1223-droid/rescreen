@@ -1,5 +1,26 @@
 # Changes
 
+## 2.2 (9 December 2026)
+
+From the bug list.
+
+**Fixed: mobile mirroring still in a separate window** (reported 8 December 2026, with a photo).
+2.1's fix didn't help: an iPhone's picture still showed in a narrow window at the left, with the
+standby screen beside it. ReScreen now has UxPlay make every picture the size of the screen before it
+is shown: scaled to fit without stretching, centred, with black bars. UxPlay's window then starts out
+covering the screen, whatever the window manager does. Tested on a virtual screen with and without
+a window manager, upright and sideways.
+
+**Fixed: disc will not eject** (reported 9 December 2026).
+- *E* ejects, and the DVD card and the bottom of the standby screen now say so. Newer Apple
+  keyboards have a lock key where the Eject key used to be, and the Apple Remote has none.
+- Settings → *Eject the disc* appears while a disc is in, so the remote can eject too.
+- Ejecting waits for the DVD player to let go of the drive, retries for a few seconds, then tries
+  the system's eject command.
+- The drive no longer pulls an ejected disc back into the slot (`dev.cdrom.autoclose` off).
+- If the disc still won't come out, ReScreen says so, with the Mac's own way out: hold the mouse
+  button while the iMac starts. `home.log` records each attempt.
+
 ## 2.1 (8 December 2026)
 
 From the bug list.

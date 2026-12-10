@@ -121,7 +121,22 @@ class Commands(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-pin") + 1], "1234")
         self.assertNotIn("-vsync", cmd)
         self.assertNotIn("-nohold", cmd)
-        self.assertEqual(cmd[-3:], ["-avdec", "-vs", "glimagesink"])
+        # -avdec resets UxPlay's converter, so ReScreen's comes after it
+        self.assertEqual(cmd[-5:-2], ["-avdec", "-vs", "glimagesink"])
+        self.assertEqual(cmd[-2:], ["-vc", home.fill_converter(1920, 1080)])
+
+    def test_uxplay_pads_the_picture_to_the_screen(self):
+        cmd = home.uxplay_cmd(cfg_with(), 1920, 1080)
+        conv = cmd[cmd.index("-vc") + 1]
+        self.assertTrue(conv.startswith("videoconvert ! "))
+        self.assertIn("videoscale add-borders=true", conv)
+        self.assertTrue(conv.endswith("video/x-raw,width=1920,height=1080,pixel-aspect-ratio=1/1"))
+        self.assertEqual(cmd.count("-vc"), 1)
+        # Someone who chose their own converter keeps it
+        mine = home.uxplay_cmd(cfg_with("[airplay]\nextra_args = -vc 'videoconvert'\n"), 1920, 1080)
+        self.assertEqual(mine[-2:], ["-vc", "videoconvert"])
+        self.assertEqual(mine.count("-vc"), 1)
+        self.assertNotIn("-vc", home.uxplay_cmd(cfg_with("[airplay]\nextra_args = -v4l2\n"), 1920, 1080))
 
     def test_uxplay_rejects_bad_pin(self):
         self.assertNotIn("-pin", home.uxplay_cmd(cfg_with("[airplay]\npin = 12a4\n"), 1920, 1080))
@@ -280,6 +295,10 @@ class View(unittest.TestCase):
         self.assertEqual(playing.cards[2].status, "Playing")
         self.assertEqual(playing.status, "Playing a DVD")
         self.assertEqual(self.view(dvd=home.DvdInfo("USB DVD drive", "audio")).cards[2].status, "Music CD")
+        self.assertIn("Press E", disc.lines[2].text)
+        keys = [k for k, _ in self.view(dvd=home.DvdInfo("Built-in SuperDrive", "disc")).keys]
+        self.assertIn("E", keys)                                   # the footer says E ejects
+        self.assertNotIn("E", [k for k, _ in self.view().keys])    # ...only when there's a disc
         none = self.view(dvd=home.DvdInfo("USB DVD drive", "none", auto_play=False)).cards[2]
         self.assertEqual(none.lines[0].text, "Put a DVD in the drive.")
         self.assertIn("Press D", none.lines[1].text)
@@ -378,6 +397,7 @@ class FakeApp:
         self.scanner = SimpleNamespace(ssid="Home")
         self.links = home.demo_links()
         self.version = "2.1"
+        self.disc = "none"
         self.pages, self.calls = [], []
 
     def open(self, page):
@@ -421,6 +441,21 @@ class Pages(unittest.TestCase):
         self.assertEqual(page.panel(app).rows[page.sel].label, "Display name")
         self.press(app, page, "XF86MenuKB")
         self.assertEqual(app.pages, [])
+
+    def test_eject_from_settings(self):
+        """The Apple Remote has no eject button, and not every keyboard has one."""
+        app, page = FakeApp(), home.SettingsPage()
+        self.assertNotIn("eject", [i for i, _ in page.items(app)])
+        app.disc = "disc"
+        ids = [i for i, _ in page.items(app)]
+        self.assertEqual(ids[ids.index("dvd_auto") + 1], "eject")
+        ejected = []
+        app.eject = lambda: ejected.append(True)
+        app.open(page)
+        page.sel = ids.index("eject")
+        self.press(app, page, "Return")
+        self.assertEqual(ejected, [True])
+        self.assertEqual(app.pages, [])                            # settings close, so "Ejecting…" shows
 
     def test_text_entry(self):
         app, got = FakeApp(), []
@@ -525,6 +560,61 @@ class Drawing(unittest.TestCase):
             self.assertEqual(im.size, (64, 64))
             self.assertEqual(im.getpixel((0, 0))[3], 0)            # rounded corner is see-through
             self.assertEqual(im.getpixel((32, 32))[3], 255)
+
+
+class Eject(unittest.TestCase):
+    """dvdplayer.eject against a pretend drive."""
+
+    def run_eject(self, ioctl_errors, eject_rc=0, eject_err=""):
+        import errno as e
+        calls = {"ioctl": 0, "eject": [], "slept": 0}
+        errors = list(ioctl_errors)
+
+        def fake_ioctl(fd, req, arg):
+            calls["ioctl"] += 1
+            if errors:
+                code = errors.pop(0)
+                if code:
+                    raise OSError(code, e.errorcode.get(code, "error"))
+
+        def fake_run(cmd, **kw):
+            calls["eject"].append(cmd)
+            return SimpleNamespace(returncode=eject_rc, stdout="", stderr=eject_err)
+
+        saved = (dvdplayer.os.open, dvdplayer.os.close, dvdplayer.fcntl.ioctl, dvdplayer.subprocess.run)
+        dvdplayer.os.open = lambda path, flags: 99
+        dvdplayer.os.close = lambda fd: None
+        dvdplayer.fcntl.ioctl = fake_ioctl
+        dvdplayer.subprocess.run = fake_run
+        try:
+            result = dvdplayer.eject("/dev/sr0", tries=4, sleep=lambda s: calls.__setitem__("slept", calls["slept"] + 1))
+        finally:
+            dvdplayer.os.open, dvdplayer.os.close, dvdplayer.fcntl.ioctl, dvdplayer.subprocess.run = saved
+        return result, calls
+
+    def test_ejects(self):
+        (ok, why), calls = self.run_eject([0])
+        self.assertTrue(ok)
+        self.assertEqual(calls["ioctl"], 1)
+        self.assertEqual(calls["eject"], [])
+
+    def test_waits_while_the_drive_is_busy(self):
+        import errno as e
+        (ok, why), calls = self.run_eject([e.EBUSY, e.EBUSY, 0])
+        self.assertTrue(ok)
+        self.assertEqual((calls["ioctl"], calls["slept"]), (3, 2))
+        self.assertIn("retries", why)
+
+    def test_falls_back_to_the_eject_command(self):
+        import errno as e
+        (ok, why), calls = self.run_eject([e.EIO])
+        self.assertTrue(ok)
+        self.assertEqual(calls["eject"], [["eject", "/dev/sr0"]])
+        (ok, why), calls = self.run_eject([e.EBUSY] * 4, eject_rc=1, eject_err="eject: unable to eject")
+        self.assertFalse(ok)
+        self.assertEqual(calls["ioctl"], 4)
+        self.assertIn("stayed busy", why)
+        self.assertIn("unable to eject", why)
 
 
 class Drives(unittest.TestCase):

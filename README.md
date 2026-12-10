@@ -258,7 +258,8 @@ For an *extra* screen instead of a copy, give the computer a virtual display: Ap
 fork) does this on Windows, BetterDisplay on a Mac.
 
 **DVD:** slide a disc in. It plays by itself. <kbd>M</kbd> or the remote's MENU shows the disc's menu;
-<kbd>Esc</kbd> or MENU in the menu stops it; <kbd>E</kbd> or ⏏ ejects.
+<kbd>Esc</kbd> or MENU in the menu stops it; <kbd>E</kbd> or ⏏ ejects (with the remote: MENU, then
+*Eject the disc*).
 
 ### Keys on the standby screen
 
@@ -333,9 +334,9 @@ version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md
 doesn't work, the logs above say what happened.
 
 Every change is also checked on a normal Linux PC:
-- `python3 -m unittest discover tests`: 68 tests. They cover the parsers, the settings file, the
-  pages and their keys, the drive and disc checks, the DVD player's keys, how the AirPlay window is
-  made to fill the screen, the updater, and the whole screen program running in demo mode against a
+- `python3 -m unittest discover tests`: 73 tests. They cover the parsers, the settings file, the
+  pages and their keys, the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
+  picture is made to fill the screen, the updater, and the whole screen program running in demo mode against a
   stand-in for Tk, with keys pressed as someone at the iMac would.
 - `tools/preview.py` draws the real drawing code to an image; the pictures in `docs/images` come from it.
 - In a UEFI virtual machine, the ISO boots, starts the installer, asks only the expected questions,
