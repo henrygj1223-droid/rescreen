@@ -1,5 +1,19 @@
 # Changes
 
+## 2.3 (9 December 2026)
+
+**New: fan control** ("Fan controller to keep the fan speeds down", reported 8 December 2026).
+- The hard drive fan follows the drive's own temperature (read through the kernel's `drivetemp`
+  module): its minimum, about 1,100 rpm, up to 45 °C; full speed at 55 °C. On a 2011 iMac the SMC
+  steers this fan from a sensor that belongs to the original hard drive, and runs it flat out when
+  that sensor is gone, as after an SSD upgrade.
+- It also speeds up when the processor or graphics chip get warm.
+- It goes back to the iMac's own control when anything gets hot (drive 58 °C, processor 92 °C,
+  graphics chip 86 °C), when a temperature can't be read, and whenever the service stops, crashes or
+  hangs. The processor and DVD drive fans stay with the iMac's own control.
+- Settings → *Fans* (Quiet, or The iMac's own) and Settings → *Fan speeds*.
+- Notes in `/var/log/rescreen-fans.log`; `fans.py --status` shows temperatures and speeds.
+
 ## 2.2 (9 December 2026)
 
 From the bug list.

@@ -38,6 +38,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dvdplayer  # noqa: E402  (drive, disc and volume helpers; VLC itself only loads in the player)
+import fans  # noqa: E402  (fan speeds for the settings page; fans.py itself runs as a service)
 
 CONF_PATH = Path(os.environ.get("RESCREEN_CONF", "/etc/rescreen.conf"))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rescreen"
@@ -93,6 +94,7 @@ DEFAULTS = {
     "dvd": {"enabled": "yes", "auto_play": "yes"},
     "macos": {"mode": "none"},
     "updates": {"automatic": "yes", "repository": "henrygj1223-droid/rescreen"},
+    "fans": {"mode": "quiet"},
 }
 
 
@@ -723,8 +725,9 @@ def on_off(v: bool) -> str:
 
 
 def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
-                   version: str = "", has_disc: bool = False) -> list[tuple[str, Row]]:
-    """The rows of the settings page, as (id, Row)."""
+                   version: str = "", has_disc: bool = False,
+                   fan_speeds: str | None = None) -> list[tuple[str, Row]]:
+    """The rows of the settings page, as (id, Row). fan_speeds is None on a computer without Apple fans."""
     d, a, m = cfg["display"], cfg["airplay"], cfg["moonlight"]
     pin = a.get("pin", "").strip()
     try:
@@ -747,13 +750,17 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
         items.append(("dvd_auto", Row("Play DVDs when inserted", on_off(cfg["dvd"].getboolean("auto_play")))))
         if has_disc:
             items.append(("eject", Row("Eject the disc")))
+    if fan_speeds is not None:
+        items += [("fans", Row("Fans", "Quiet" if fans.is_quiet(cfg["fans"].get("mode", "quiet"))
+                               else "The iMac's own")),
+                  ("fan_speeds", Row("Fan speeds", fan_speeds or "Unknown"))]
     items += [("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
               ("version", Row("ReScreen version", version)),
               ("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
     return items
 
 
-CYCLING = {"pin", "latency", "sleep", "clock", "auto_connect", "moon_sound", "dvd_auto", "updates"}
+CYCLING = {"pin", "latency", "sleep", "clock", "auto_connect", "moon_sound", "dvd_auto", "updates", "fans"}
 
 
 def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
@@ -784,6 +791,8 @@ def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
         return yn("dvd", "auto_play")
     if item == "updates":
         return yn("updates", "automatic")
+    if item == "fans":
+        return ("fans", "mode", "auto" if fans.is_quiet(cfg["fans"].get("mode", "quiet")) else "quiet")
     return None
 
 
@@ -1777,7 +1786,7 @@ class SettingsPage(Page):
 
     def items(self, app: App) -> list[tuple[str, Row]]:
         return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled(), version=app.version,
-                              has_disc=app.disc in DISC_IN)
+                              has_disc=app.disc in DISC_IN, fan_speeds=app.fan_speeds())
 
     def panel(self, app: App) -> Panel:
         items = self.items(app)
@@ -1937,6 +1946,7 @@ class App:
         self.airplay_lost = 0.0                    # when the AirPlay connection went away
         self.xdotool_ok = shutil.which("xdotool") is not None
         self.version = read_version()
+        self.fans_read: tuple[float, str | None] = (-1e9, None)
         self.airplay_since = 0.0                   # when the current AirPlay connection started
         self.airplay_noted = False                 # the window list was logged for this connection
         self.fill_tries: dict[int, int] = {}       # AirPlay windows not yet full screen: tries so far
@@ -2205,6 +2215,16 @@ class App:
 
     def dvd_enabled(self) -> bool:
         return self.drive is not None and self.cfg["dvd"].getboolean("enabled")
+
+    def fan_speeds(self) -> str | None:
+        """The fans' speeds for the settings page (read at most every few seconds); None without Apple fans."""
+        if self.demo:
+            return "CPU 940 \u00b7 Drive 1100 \u00b7 DVD 1200 rpm"
+        now = time.monotonic()
+        if now - self.fans_read[0] > 3:
+            text = fans.fan_speeds()
+            self.fans_read = (now, text if text else None)
+        return self.fans_read[1]
 
     def dvd_info(self) -> DvdInfo | None:
         if not self.dvd_enabled():

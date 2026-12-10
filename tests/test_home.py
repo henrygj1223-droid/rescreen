@@ -415,6 +415,9 @@ class FakeApp:
     def dvd_enabled(self):
         return True
 
+    def fan_speeds(self):
+        return "CPU 940 \u00b7 Drive 1100 \u00b7 DVD 1200 rpm"
+
     def network_summary(self):
         return "Connected"
 

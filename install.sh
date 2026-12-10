@@ -215,6 +215,9 @@ install -m 0644 "$FILES/rescreen-firstboot.service" /etc/systemd/system/rescreen
 install -m 0755 "$FILES/update.py" "$LIB/update.py"
 install -m 0644 "$FILES/rescreen-update.service" /etc/systemd/system/rescreen-update.service
 install -m 0644 "$FILES/rescreen-update.timer" /etc/systemd/system/rescreen-update.timer
+# Fan control: keeps the hard drive fan quiet (see fans.py).
+install -m 0755 "$FILES/fans.py" "$LIB/fans.py"
+install -m 0644 "$FILES/rescreen-fans.service" /etc/systemd/system/rescreen-fans.service
 [ -f "$FILES/VERSION" ] && install -m 0644 "$FILES/VERSION" "$LIB/version"
 install -m 0644 -o "$KIOSK_USER" -g "$KIOSK_USER" "$FILES/bash_profile" "$KIOSK_HOME/.bash_profile"
 
@@ -332,9 +335,10 @@ iface lo inet loopback
 EOF
 fi
 
-# The iMac's infrared receiver, for the Apple Remote; and networking over a
-# Thunderbolt cable, where the hardware allows it.
-printf '%s\n' hid_appleir thunderbolt_net > /etc/modules-load.d/rescreen.conf
+# The iMac's infrared receiver, for the Apple Remote; networking over a
+# Thunderbolt cable, where the hardware allows it; and for the fan control, the
+# iMac's fan controller (applesmc) and the drives' own thermometers (drivetemp).
+printf '%s\n' hid_appleir thunderbolt_net applesmc drivetemp > /etc/modules-load.d/rescreen.conf
 
 # The iMac's SuperDrive loads discs through a slot. When a program opens a drive
 # whose "tray" is open, the kernel closes the tray first (dev.cdrom.autoclose);
@@ -347,8 +351,13 @@ if [ "$IN_INSTALLER" != 1 ] && [ -w /proc/sys/dev/cdrom/autoclose ]; then
     echo 0 > /proc/sys/dev/cdrom/autoclose || true
 fi
 
-systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer >/dev/null
-[ "$IN_INSTALLER" = 1 ] || systemctl start rescreen-update.timer >/dev/null 2>&1 || true
+systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer rescreen-fans.service >/dev/null
+if [ "$IN_INSTALLER" != 1 ]; then
+    systemctl start rescreen-update.timer >/dev/null 2>&1 || true
+    modprobe -a applesmc drivetemp >/dev/null 2>&1 || true
+    # restart: an update brings a new fans.py. It gives the fans back to the iMac while it restarts.
+    systemctl restart rescreen-fans.service >/dev/null 2>&1 || true
+fi
 
 # ---------------------------------------------------------------------------
 say "Setting up the boot menu"

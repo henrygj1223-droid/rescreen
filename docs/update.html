@@ -36,10 +36,10 @@
 <div class="band">
   <div class="eyebrow">ReScreen · December 2026</div>
   <h1>Updating ReScreen</h1>
-  <p>What's new in version 2.2, how to put it on the iMac, and what to try afterwards.</p>
+  <p>What's new in version 2.3, how to put it on the iMac, and what to try afterwards.</p>
   <div class="facts">
     <div><b>10 to 20 minutes</b>Mostly the iMac downloading. Your settings are kept, and macOS isn't touched.</div>
-    <div><b>Already on 2.1?</b>Then skip this: the iMac installs 2.2 by itself, at night. Settings shows the version.</div>
+    <div><b>Already on 2.1 or later?</b>Then skip this: the iMac installs 2.3 by itself, at night. Settings shows the version.</div>
     <div><b>Three ways</b>On the iMac straight from GitHub, from your own computer, or with a USB stick.</div>
   </div>
 </div>
@@ -47,7 +47,7 @@
 <!-- ============================== 1 ============================== -->
 <section>
   <h2><span class="num">1</span>What's new</h2>
-  <p class="lede">Your bug list, and what version 2.2 does about each item.</p>
+  <p class="lede">Your bug list, and what versions 2.2 and 2.3 do about each item.</p>
   <table>
     <thead><tr><th style="width:27%">You reported</th><th>What it does now</th></tr></thead>
     <tr><td>Mobile mirroring still in a separate window <span style="color:var(--muted)">(12/8/26)</span></td><td>Thanks for
@@ -62,6 +62,10 @@
       screen now says so: newer Apple keyboards have no Eject key, and the remote has none. With the remote:
       <span class="btn">MENU</span>, then <em>Eject the disc</em>. Ejecting waits until the DVD player has let go of the drive,
       and the drive no longer pulls the disc back in. If it still won't come out, the screen says what to do.</td></tr>
+    <tr><td>Fan controller to keep the fan speeds down <span style="color:var(--muted)">(12/8/26)</span></td><td>New in 2.3.
+      The hard drive fan follows the drive's own temperature, so it stays slow while the drive is cool. (Without the
+      drive's original sensor, the iMac runs it flat out.) The other two fans stay with the iMac, and if anything gets hot,
+      the iMac takes the drive fan back too. Settings → <em>Fan speeds</em> shows all three.</td></tr>
   </table>
   <p>Everything from your first list (the DVD player, the Apple Remote, the new look, the pointer that hides) came in
   2.0 and is already on the iMac. Section 3 has checks for those too.</p>
@@ -205,15 +209,16 @@
   <h2 style="margin-top:22pt"><span class="num">3</span>After the update: try these</h2>
   <p class="lede">The two new items first, then the rest of your first list. Tick what works; note what doesn't.</p>
 
-  <h3>New in 2.2</h3>
+  <h3>New in 2.2 and 2.3</h3>
   <ul class="check">
     <li>Mirror an iPhone (Control Center → Screen Mirroring → <em>iMac Display</em>). The picture fills the screen from top
       to bottom in one piece, with black bars at the sides: no separate window, and no standby screen beside it. Turn
       the iPhone sideways: it fills the width. Try an iPad too.</li>
     <li>With a disc in, press <kbd>E</kbd>. The disc comes out and stays out. Put it back, then try
       <span class="btn">MENU</span> on the remote → <em>Eject the disc</em>.</li>
-    <li>Settings (<kbd>S</kbd>, or <span class="btn">MENU</span> on the remote), at the bottom: <em>Automatic updates</em>
-      says <em>On</em> and <em>ReScreen version</em> says <em>2.2</em>.</li>
+    <li>Settings (<kbd>S</kbd>, or <span class="btn">MENU</span> on the remote), near the bottom: <em>Fans</em> says
+      <em>Quiet</em>; <em>Fan speeds</em> shows the drive fan near 1,100 (note all three if a fan is still loud);
+      <em>Automatic updates</em> says <em>On</em>; <em>ReScreen version</em> says <em>2.3</em>.</li>
   </ul>
 
   <h3>AirPlay</h3>
@@ -262,13 +267,13 @@
   <h3>Getting the notes, from your computer</h3>
   <p>In a terminal, as in way B. The first command gathers them on the iMac (it asks for the password, maybe twice). The
   second copies them to your computer, into the folder you're in. Each dark box is one command: type it on one line.</p>
-<pre>ssh -t imac@imac-display.local 'sudo tar -czf /tmp/rescreen-logs.tgz /home/rescreen/.local/state/rescreen /var/log/rescreen-install.log /var/log/rescreen-update.log; sudo chmod 644 /tmp/rescreen-logs.tgz'</pre>
+<pre>ssh -t imac@imac-display.local 'sudo tar -czf /tmp/rescreen-logs.tgz /home/rescreen/.local/state/rescreen /var/log/rescreen-*.log; sudo chmod 644 /tmp/rescreen-logs.tgz'</pre>
 <pre>scp imac@imac-display.local:/tmp/rescreen-logs.tgz .</pre>
   <p>Send the file <code>rescreen-logs.tgz</code>.</p>
 
   <h3>Getting the notes, with a USB stick</h3>
   <p>On the iMac's text screen, as in way C, steps 2 to 5. Then:</p>
-<pre>sudo tar -czf /mnt/rescreen-logs.tgz /home/rescreen/.local/state/rescreen /var/log/rescreen-install.log /var/log/rescreen-update.log</pre>
+<pre>sudo tar -czf /mnt/rescreen-logs.tgz /home/rescreen/.local/state/rescreen /var/log/rescreen-*.log</pre>
 <pre>sudo umount /mnt</pre>
   <p>Take the stick out and send the file <code>rescreen-logs.tgz</code> from it.</p>
 

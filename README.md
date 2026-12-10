@@ -23,6 +23,8 @@ page covers installing, updating and building ReScreen.
 - **Settings on screen:** name, Wi-Fi, an AirPlay code, picture smoothness, screen sleep, clock, and more.
   Press <kbd>S</kbd>, or <kbd>MENU</kbd> on the remote.
 - **Nothing showing for 10 minutes:** the screen turns off. A key, the remote, a device or a disc wakes it.
+- **Quiet fans:** the hard drive fan follows the drive's own temperature, so it doesn't race when the
+  drive's original sensor is gone (as after an SSD upgrade). See [Fans](#fans).
 
 ## What can connect
 
@@ -325,7 +327,30 @@ play.
   freezes in macOS too.
 - **Logs:** `/home/rescreen/.local/state/rescreen/`: `home.log` (the screen), `uxplay.log`,
   `moonlight.log`, `dvd.log`. ReScreen's setup, and every update since: `/var/log/rescreen-install.log`.
-  Automatic updates: `/var/log/rescreen-update.log`.
+  Automatic updates: `/var/log/rescreen-update.log`. Fan control: `/var/log/rescreen-fans.log`.
+
+## Fans
+
+A 2011 iMac's SMC (its System Management Controller) runs the fans by itself. The hard drive fan
+follows a sensor that belongs to the original hard drive: once the drive is replaced, the sensor is
+gone and the fan runs at about 6,300 rpm. `files/fans.py` (the `rescreen-fans` service) reads the
+drive's own temperature through the kernel's `drivetemp` module instead, and sets that fan:
+
+| Drive | Hard drive fan |
+|---|---|
+| 45 °C or cooler | Its minimum, the speed Apple set for it (about 1,100 rpm) |
+| 45 to 55 °C | Faster and faster, up to its maximum |
+| 58 °C | Back to the SMC's own control, until the drive has cooled by 5 °C |
+
+It also speeds up when the processor passes 75 °C or the graphics chip 72 °C, and goes back to the
+SMC at 92 °C or 86 °C. The fan goes back to the SMC as well when a temperature can't be read, when
+Settings → *Fans* is set to *The iMac's own* (`[fans] mode = auto` in `/etc/rescreen.conf`), and
+whenever the service stops, crashes or hangs (systemd runs `fans.py --release` afterwards, and its
+watchdog catches a hang). The processor and DVD drive fans are never touched.
+
+Settings → *Fan speeds* shows all three fans. On the iMac, `python3 /usr/local/lib/rescreen/fans.py --status`
+shows the temperatures, the fans, and the SMC's own sensors; `/var/log/rescreen-fans.log` notes every
+change of control and, every 30 minutes, the temperatures and speeds.
 
 ## Status
 
@@ -334,9 +359,10 @@ version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md
 doesn't work, the logs above say what happened.
 
 Every change is also checked on a normal Linux PC:
-- `python3 -m unittest discover tests`: 73 tests. They cover the parsers, the settings file, the
+- `python3 -m unittest discover tests`: 93 tests. They cover the parsers, the settings file, the
   pages and their keys, the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
-  picture is made to fill the screen, the updater, and the whole screen program running in demo mode against a
+  picture is made to fill the screen, the updater, the fan control on a pretend iMac (its fan and
+  temperature files, including hot, unreadable and missing ones), and the whole screen program running in demo mode against a
   stand-in for Tk, with keys pressed as someone at the iMac would.
 - `tools/preview.py` draws the real drawing code to an image; the pictures in `docs/images` come from it.
 - In a UEFI virtual machine, the ISO boots, starts the installer, asks only the expected questions,
@@ -393,6 +419,7 @@ The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-U
 | `files/grub-macos` | Boot menu entry for macOS High Sierra |
 | `files/firstboot.sh`, `files/rescreen-firstboot.service` | First start-up: network setup, and a Moonlight retry if its download failed |
 | `files/update.py`, `files/rescreen-update.service`, `files/rescreen-update.timer` | Automatic updates from GitHub releases, once a day |
+| `files/fans.py`, `files/rescreen-fans.service` | Fan control: keeps the hard drive fan quiet ([Fans](#fans)) |
 | `files/VERSION` | This version's number; the iMac shows it in Settings |
 | `CHANGELOG.md` | What changed in each version |
 | `tools/preview.py` | Draws any screen to an SVG image on any computer |

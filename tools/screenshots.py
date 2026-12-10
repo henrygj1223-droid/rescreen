@@ -37,6 +37,7 @@ SHOTS = {
     "setup": ("setup", "page", "", None),
     "setup-network": ("setup-network", "page", "", None),
     "settings": ("settings", "page", "", None),
+    "settings-fans": ("settings-fans", "page", "", None),
     "wifi": ("wifi", "page", "", None),
     "password": ("password", "page", "", None),
     "pair": ("pair", "page", "", None),

@@ -9,7 +9,7 @@ differ slightly from the real screen.
 
     python3 tools/preview.py out.svg [--size 2560x1440] [--screen NAME] [--toast TEXT]
 
-Screens: standby, standby-disc, standby-nodvd, settings, setup, setup-name,
+Screens: standby, standby-disc, standby-nodvd, settings, settings-fans, setup, setup-name,
 setup-network, setup-done, wifi, password, power, pair, message.
 """
 
@@ -266,6 +266,9 @@ class FakeApp:
     def dvd_enabled(self) -> bool:
         return self._dvd
 
+    def fan_speeds(self) -> str:
+        return "CPU 940 \u00b7 Drive 1100 \u00b7 DVD 1200 rpm"
+
     def network_summary(self) -> str:
         return f"Connected to “{self.scanner.ssid}” over Wi-Fi."
 
@@ -273,7 +276,7 @@ class FakeApp:
         pass
 
 
-SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "setup", "setup-name", "setup-network",
+SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "setup", "setup-name", "setup-network",
            "setup-done", "wifi", "password", "power", "pair", "message"]
 
 
@@ -281,6 +284,10 @@ def page_for(screen: str, app: FakeApp):
     if screen == "settings":
         pg = home.SettingsPage()
         pg.sel = 1
+        return pg
+    if screen == "settings-fans":
+        pg = home.SettingsPage()
+        pg.sel = [i for i, _ in pg.items(app)].index("fans")
         return pg
     if screen.startswith("setup"):
         pg = home.SetupPage()
