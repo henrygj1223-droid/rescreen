@@ -59,10 +59,10 @@ needs a USB-C Ethernet adapter). After 10–20 seconds the standby screen shows 
 ## 1. Get the ISO
 
 Download `rescreen-installer-debian-13.8.0-amd64.iso` and its `.sha256` file from the
-[ReScreen 2.1 release](https://github.com/henrygj1223-droid/rescreen/releases/tag/v2.1), or build it yourself (see [Building the ISO](#building-the-iso)). The ISO is not
+[ReScreen 3.0 release](https://github.com/henrygj1223-droid/rescreen/releases/tag/v3.0), or build it yourself (see [Building the ISO](#building-the-iso)). The ISO is not
 stored in the repository itself.
 
-That ISO installs ReScreen 2.1. From then on the iMac installs newer versions by itself (see
+That ISO installs ReScreen 3.0. From then on the iMac installs newer versions by itself (see
 [Updating an existing install](#updating-an-existing-install)).
 
 To check the download, put both files in one folder and run, in that folder:
