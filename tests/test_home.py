@@ -409,7 +409,7 @@ class FakeApp:
 
     def __getattr__(self, name):
         if name in ("change_setting", "rename", "open_wifi", "finish_setup", "join_wifi", "cancel_pairing",
-                    "check_for_updates", "airplay_code"):
+                    "check_for_updates", "airplay_code", "open_stats"):
             return lambda *a, **k: self.calls.append((name, a))
         raise AttributeError(name)
 
@@ -421,6 +421,9 @@ class FakeApp:
 
     def network_summary(self):
         return "Connected"
+
+    def scheduled_text(self):
+        return ""
 
 
 def key(keysym, char=""):
@@ -567,17 +570,21 @@ class Drawing(unittest.TestCase):
                     self.assertLess(max(body), min(b[1] for b in statuses), f"{size} {screen}")
 
     def test_pages_fit(self):
-        """Every page fits on the screen."""
+        """Every page fits on the screen: in the iDisplay style, between the menu bar and the dock."""
         for size in self.SIZES:
-            for screen in preview.SCREENS:
-                if screen.startswith("standby"):
-                    continue
-                canvas, view = preview.make(*size, screen=screen, art=False)
-                boxes = [canvas.bbox(i) for i, it in canvas.items.items() if "pn" in it["tags"]]
-                self.assertGreater(min(b[1] for b in boxes), 0, f"{size} {screen}")
-                self.assertLess(max(b[3] for b in boxes), size[1], f"{size} {screen}")
-                svg = canvas.svg()
-                self.assertTrue(svg.startswith("<svg"))
+            sc = min(size[0] / 2560, size[1] / 1440)
+            pt = SimpleNamespace(W=size[0], H=size[1], p=lambda v, sc=sc: round(v * sc))
+            dock_top = home.desktop.dock_layout(pt, len(home.desktop.APPS))[0][1]
+            for style, top, bottom in (("rescreen", 0, size[1]), ("idisplay", pt.p(54 + 58), dock_top)):
+                for screen in preview.SCREENS:
+                    if screen.startswith("standby") or screen == "splash":
+                        continue
+                    canvas, view = preview.make(*size, screen=screen, art=False, style=style)
+                    boxes = [canvas.bbox(i) for i, it in canvas.items.items() if "pn" in it["tags"]]
+                    self.assertGreater(min(b[1] for b in boxes), top, f"{size} {style} {screen}")
+                    self.assertLess(max(b[3] for b in boxes), bottom, f"{size} {style} {screen}")
+                    svg = canvas.svg()
+                    self.assertTrue(svg.startswith("<svg"))
 
     def test_toast_and_art(self):
         svg = preview.render(1920, 1080, "standby", toast="Volume", level=0.4, art=HAVE_PIL)

@@ -1,5 +1,37 @@
 # Changes
 
+## 3.0 (10 December 2026)
+
+From the second bug list. ReScreen's own look stays the default; everything new works in both styles.
+- **Settings → Style: ReScreen or iDisplay** ("New Name: iDisplay", "New UI like classic Mac OS",
+  "An option to pick between the original style and the new one"). iDisplay is a desktop: a menu bar
+  (the open app and its keys; AirPlay's status, the network, date and time), a dock of apps (AirPlay,
+  Moonlight, DVD Player, iPlay, Statistics, Software Update, Settings, Power; ← → choose, Enter or
+  the remote's centre opens) and light windows with title bars. The product's name shows as iDisplay.
+  Every picture in it, the desktop's lake at dusk and each icon, is drawn by `files/desktop.py` with
+  Pillow: nothing is copied from Apple or from the pictures on the list.
+- **A loading screen** ("the iDisplay image with a loading circle below it"). In the iDisplay style the
+  iMac starts with a Plymouth theme of that picture (`files/plymouth/idisplay`, made by
+  `tools/make_bootscreen.py`), and the screen shows it again for a moment when it starts. The theme
+  follows the style: `rescreen-style.path` notices `/etc/rescreen.conf` change and
+  `rescreen-style.service` runs `style.py`, which sets the theme and rebuilds the initial RAM disk
+  when the style and the theme differ. ReScreen's own style keeps Debian's spinner.
+- **Software Update** ("its own app ... schedule an update, or update now"). It checks as soon as it
+  opens. *Update now*, or *Schedule the update…* for tonight at 2:00 AM or in an hour; the settings
+  show the time, and *Cancel the scheduled update* undoes it. Also in Settings → *Check for updates*.
+- **iPlay / Now Playing** ("an AirPlay speaker app, iPod style"). When music plays over AirPlay, a
+  window opens by itself with the cover, the song, back / play-pause / skip, a volume slider and the
+  song's progress. UxPlay now runs with `-ca` (the cover) and `-dacp` (the phone's remote-control
+  keys), under `stdbuf` so its song lines reach `uxplay.log` straight away; `nowplaying.py` reads
+  them, and sends the buttons to the phone (DACP, found with `avahi-browse`). Closed, it stays
+  closed until the next song.
+- **Statistics / About this iMac** ("a statistics app: speed test, and Mac info"). Model, processor,
+  memory, graphics, free space, temperatures, fans, network, Debian and how long it's been on,
+  refreshed every 4 seconds, and an internet speed test (Cloudflare's speed-test service: response
+  time, then up to 12 seconds each of download and upload). The installer now adds `pciutils`, to
+  name the graphics chip.
+- Tests for all of it (133 in all), including every screen fitting between the menu bar and the dock.
+
 ## 2.5 (10 December 2026)
 
 From the second bug list.

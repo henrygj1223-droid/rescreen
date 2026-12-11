@@ -176,6 +176,11 @@ class AppTest(unittest.TestCase):
         self.app.hotkey_queue.put("brightness-")
         self.app.poll_hotkeys()
         self.assertEqual(shown, [("Brightness", 0.7)])         # so the indicator goes on top
+        self.app.music.feed(["Title: Evening Light"])          # only music: the screen shows Now Playing
+        self.app.hotkey_queue.put("brightness+")
+        self.app.poll_hotkeys()
+        self.assertEqual(len(shown), 1)
+        self.app.music.clear()
         waiting = len(self.app.root.after_calls)
         self.app.hotkey_queue.put("ended")                     # hotkeys.py stopped: stop listening
         self.app.poll_hotkeys()
@@ -317,6 +322,133 @@ class AppTest(unittest.TestCase):
         self.app.pages.clear()
         self.app.ejected((True, "with eject -s"))
         self.assertEqual(self.app.pages, [])
+
+    # -- 3.0: the iDisplay style, iPlay, Statistics, scheduled updates ------------
+
+    def idisplay(self):
+        self.app.cfg.set("display", "style", "idisplay")
+        self.app.pages.clear()
+        self.app.splash_until = 0.0
+
+    def test_style_setting(self):
+        self.app.pages.clear()
+        self.assertEqual(self.app.style, "rescreen")           # ReScreen's own look by default
+        self.assertIsNone(self.app.view().desk)
+        self.press("s")
+        page = self.app.pages[-1]
+        page.sel = [i for i, _ in page.items(self.app)].index("style")
+        self.press("Right")
+        self.assertEqual(self.app.cfg["display"]["style"], "idisplay")
+        self.assertIn("Style: iDisplay", self.app.toast)
+        self.assertIsNotNone(self.app.view().desk)              # the desktop, menu bar and dock
+        self.app.redraw()
+        self.assertIn("AirPlay: ", self.drawn_text())           # the menu bar's status
+        self.press("Right")
+        self.assertEqual(self.app.cfg["display"]["style"], "rescreen")
+        self.assertIsNone(self.app.view().desk)
+
+    def test_dock(self):
+        self.idisplay()
+        self.app.redraw()
+        self.assertIn("iDisplay", self.drawn_text())
+        self.press("Right", "Return")                          # Moonlight
+        self.assertIsInstance(self.app.pages[-1], home.MoonlightPage)
+        self.press("Escape")
+        self.assertEqual(self.app.pages, [])
+        self.press("Left", "Left")                             # round to Power
+        self.assertEqual(home.desktop.APPS[self.app.dock_sel][0], "power")
+        self.press("Return")
+        self.assertIn("Turn Off", [r.label for r in self.app.pages[-1].panel(self.app).rows])
+        self.press("Escape")
+        self.press("Up")                                       # up and down: still brightness
+        self.assertEqual(self.app.toast, "Brightness")
+        self.app.dock_sel = 0
+        self.press("XF86AudioPlay")                            # the white Apple Remote's centre button
+        self.assertIsInstance(self.app.pages[-1], home.AirPlayPage)
+
+    def test_statistics(self):
+        self.idisplay()
+        self.app.dock_sel = [k for k, _ in home.desktop.APPS].index("stats")
+        self.press("Return")
+        self.assertEqual(self.title(), "Statistics")
+        rows = {r.label: r.value for r in self.app.pages[-1].panel(self.app).rows}
+        self.assertEqual(rows["Model"], "iMac (21.5-inch, Mid 2011)")
+        self.assertEqual(rows["iDisplay version"], self.app.version)
+        self.press("Return")                                   # Internet speed: test it
+        self.assertIn("84 Mbps", self.app.pages[-1].panel(self.app).rows[0].value)
+        self.app.cfg.set("display", "style", "rescreen")
+        self.assertEqual(self.title(), "About this iMac")      # its name in ReScreen's own look
+
+    def test_iplay(self):
+        self.idisplay()
+        self.app.open_app("iplay")
+        self.assertEqual(self.app.media(1).title, "Not playing")
+        self.app.music.feed(["==============Audio Metadata=============", "Album: Lakeside Sessions",
+                             "Artist: The Quiet Hours", "Title: Evening Light",
+                             "audio progress (min:sec): 1:02; remaining: 2:31; track length 3:33"])
+        m = self.app.media(1)
+        self.assertEqual((m.title, m.artist, m.length), ("Evening Light", "The Quiet Hours", 213))
+        self.press("Return")                                   # play/pause
+        self.assertIn("(demo) playpause", self.app.toast)
+        self.assertFalse(self.app.music.song.playing)
+        self.press("Left", "Return")
+        self.assertIn("(demo) previous", self.app.toast)
+        self.press("XF86AudioNext")
+        self.assertIn("(demo) next", self.app.toast)
+        self.app.redraw()
+        self.assertIn("Evening Light", self.drawn_text())
+        self.press("Escape")
+        self.assertEqual(self.app.iplay_closed, ("Evening Light", "The Quiet Hours", "Lakeside Sessions"))
+
+    def test_now_playing_opens_with_the_music(self):
+        self.app.pages.clear()
+        log = self.app.music.log.path
+        log.write_text("raop starting\n")
+        self.app.music.poll()
+        self.app.airplay_live = True
+
+        def say(text):
+            with open(log, "a") as f:
+                f.write(text + "\n")
+            self.app.watch_music()
+        say("==============Audio Metadata=============\nArtist: The Quiet Hours\nTitle: Evening Light")
+        self.assertIsInstance(self.app.pages[-1], home.NowPlayingPage)
+        self.press("Escape")
+        say("audio progress (min:sec): 1:30; remaining: 2:03; track length 3:33")
+        self.assertEqual(self.app.pages, [])                   # closed: not again for this song
+        say("==============Audio Metadata=============\nTitle: Morning Rain")
+        self.assertTrue(self.app.pages[-1].auto)               # the next song opens it again
+        self.app.airplay_live = False                          # the phone stopped
+        self.app.watch_music()
+        self.assertEqual(self.app.pages, [])
+        self.assertIsNone(self.app.music.song)
+
+    def test_schedule_an_update(self):
+        try:
+            self.check_for_updates("v9.0")
+            self.assertEqual(self.title(), "ReScreen 9.0 is available")
+            self.press("Down", "Return")                       # Schedule the update…
+            self.assertEqual(self.title(), "Schedule the update")
+            self.press("Return")                               # Tonight at 2:00 AM
+            self.assertEqual(self.app.pages, [])
+            when, tag = home.load_schedule()
+            self.assertEqual((home.datetime.datetime.fromtimestamp(when).hour, tag), (2, "9.0"))
+            self.assertIn("will install at 2:00 AM", self.app.toast)
+            self.press("s")
+            items = dict(self.app.pages[-1].items(self.app))
+            self.assertEqual(items["check_updates"].value, "Scheduled 2:00 AM")
+            self.check_for_updates("v9.0")
+            self.assertIn("Cancel the scheduled update", [r.label for r in self.app.pages[-1].panel(self.app).rows])
+            self.press("Down", "Return")
+            self.assertIsNone(home.load_schedule())
+            self.assertIsNone(self.app.scheduled)
+        finally:
+            self.app.demo = True
+
+    def test_scheduled_time(self):
+        now = home.datetime.datetime(2026, 12, 10, 18, 30)
+        self.assertEqual(home.next_time_at(2, now), home.datetime.datetime(2026, 12, 11, 2, 0))
+        self.assertEqual(home.next_time_at(2, now.replace(hour=1)), home.datetime.datetime(2026, 12, 10, 2, 0))
 
     @unittest.skipUnless(HAVE_PIL, "needs Pillow")
     def test_draws_with_pillow(self):

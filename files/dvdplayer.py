@@ -275,6 +275,18 @@ def _run(cmd: list[str]) -> tuple[int, str]:
         return 127, ""
 
 
+def read_volume() -> float | None:
+    """The speakers' volume, 0 to 1 (None when muted or unknown)."""
+    parsed = None
+    if shutil.which("wpctl"):
+        rc, out = _run(["wpctl", "get-volume", SINK])
+        parsed = parse_wpctl_volume(out) if rc == 0 else None
+    elif shutil.which("amixer"):
+        rc, out = _run(["amixer", "get", "Master"])
+        parsed = parse_amixer_volume(out) if rc == 0 else None
+    return None if parsed is None or parsed[1] else parsed[0] / 100
+
+
 def change_volume(step: str) -> tuple[str, float | None]:
     """step is '+', '-' or 'mute' (toggle). Returns text for the screen and the
     level from 0 to 1 (None when muted or unknown)."""

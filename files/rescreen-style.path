@@ -1,0 +1,9 @@
+[Unit]
+Description=ReScreen: the boot screen follows Settings -> Style
+
+[Path]
+PathChanged=/etc/rescreen.conf
+Unit=rescreen-style.service
+
+[Install]
+WantedBy=multi-user.target

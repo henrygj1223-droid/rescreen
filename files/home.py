@@ -41,6 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dvdplayer  # noqa: E402  (drive, disc and volume helpers; VLC itself only loads in the player)
 import fans  # noqa: E402  (fan speeds for the settings page; fans.py itself runs as a service)
 import update  # noqa: E402  (Check for updates asks GitHub the way the updater does; it installs as root)
+import desktop  # noqa: E402  (the iDisplay style: Settings -> Style)
+import nowplaying  # noqa: E402  (music over AirPlay)
+import stats  # noqa: E402  (About this iMac / Statistics, and the speed test)
 
 CONF_PATH = Path(os.environ.get("RESCREEN_CONF", "/etc/rescreen.conf"))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rescreen"
@@ -90,7 +93,7 @@ PANEL = "#1e2331"
 SEPARATOR = "#3a4052"
 
 DEFAULTS = {
-    "display": {"name": "iMac Display", "sleep_after_minutes": "10", "clock": "12h"},
+    "display": {"name": "iMac Display", "sleep_after_minutes": "10", "clock": "12h", "style": "rescreen"},
     "airplay": {"enabled": "yes", "pin": "", "low_latency": "yes", "allow_takeover": "yes", "extra_args": ""},
     "moonlight": {"enabled": "yes", "auto_connect": "yes", "app": "Desktop", "fps": "60",
                   "bitrate_kbps": "", "audio_on_imac": "yes", "extra_args": ""},
@@ -99,6 +102,25 @@ DEFAULTS = {
     "updates": {"automatic": "yes", "repository": "henrygj1223-droid/rescreen"},
     "fans": {"mode": "quiet"},
 }
+
+
+def schedule_file() -> Path:
+    return STATE_DIR / "update-scheduled"
+
+
+def load_schedule(path: Path | None = None) -> tuple[float, str] | None:
+    """A scheduled update: (when, as a Unix time; the version), or None."""
+    try:
+        when, tag = (path or schedule_file()).read_text().split()
+        return float(when), tag
+    except (OSError, ValueError):
+        return None
+
+
+def next_time_at(hour: int, now: datetime.datetime) -> datetime.datetime:
+    """The next time the clock says hour:00 (tonight at 2 AM: the coming 2 AM)."""
+    t = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    return t if t > now else t + datetime.timedelta(days=1)
 
 
 def read_version(lib: Path = LIB_DIR) -> str:
@@ -356,6 +378,18 @@ def uxplay_cmd(cfg: configparser.ConfigParser, width: int, height: int) -> list[
     return cmd
 
 
+def uxplay_audio_options(state: Path) -> list[str]:
+    """-ca and -dacp, if this UxPlay has them: the song's cover picture, and the phone's remote
+    control (both for Now Playing). Asked once: an option UxPlay doesn't know would stop it."""
+    rc, out = sh(["uxplay", "-h"], timeout=5)
+    opts = []
+    if re.search(r"^\s*-ca\b", out, re.M):
+        opts += ["-ca", str(state / "airplay-cover")]
+    if re.search(r"^\s*-dacp\b", out, re.M):
+        opts += ["-dacp", str(state / "airplay-remote")]
+    return opts
+
+
 def fill_converter(width: int, height: int) -> str:
     """UxPlay's video converter, extended to pad every picture to the whole screen.
 
@@ -559,6 +593,8 @@ class Panel:
     keys: list[tuple[str, str]] = field(default_factory=list)
     note: str = ""
     max_rows: int = 8
+    media: desktop.Media | None = None   # Now Playing
+    app: str = ""                         # the app (iDisplay style) whose window this is
 
 
 @dataclass
@@ -582,6 +618,29 @@ class View:
     panel: Panel | None = None
     toast: str = ""
     toast_level: float | None = None
+    desk: desktop.Desk | None = None      # the iDisplay style's desktop, instead of the standby screen
+
+
+STYLES = {"rescreen": "ReScreen", "idisplay": "iDisplay"}
+
+
+def make_desk(v: View, *, product: str, selected: int, running: tuple[str, ...], links: list[Link], ssid: str,
+              disc: str | None, splash: float | None) -> desktop.Desk:
+    """What the iDisplay desktop shows besides the View: the menu bar's words, the dock, a disc."""
+    if v.panel is not None:
+        name = desktop.WINDOW_TITLES.get(v.panel.app or v.panel.kind) or v.panel.title
+        hint = "Esc closes the window"
+    else:
+        name, hint = product, "\u2190 \u2192 choose an app    Enter opens it"
+    wifi = next((lk for lk in links if lk.kind == "wifi"), None)
+    net = (f"Wi-Fi: {ssid}" if wifi and ssid else "Wi-Fi" if wifi else "Ethernet" if links else "Not connected")
+    status = (f"AirPlay: {v.cards[0].status}", net) if v.cards else (net,)
+    return desktop.Desk(product, selected, running, name, hint, status, disc, splash)
+
+
+def style_of(cfg: configparser.ConfigParser) -> str:
+    s = cfg["display"].get("style", "rescreen").strip().lower()
+    return s if s in STYLES else "rescreen"
 
 
 NAV_HINT = [("\u2191\u2193", "Choose"), ("Enter", "Select"), ("Esc", "Back")]
@@ -732,7 +791,7 @@ def on_off(v: bool) -> str:
 
 def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
                    version: str = "", has_disc: bool = False,
-                   fan_speeds: str | None = None) -> list[tuple[str, Row]]:
+                   fan_speeds: str | None = None, scheduled: str = "") -> list[tuple[str, Row]]:
     """The rows of the settings page, as (id, Row). fan_speeds is None on a computer without Apple fans."""
     d, a, m = cfg["display"], cfg["airplay"], cfg["moonlight"]
     pin = a.get("pin", "").strip()
@@ -747,6 +806,7 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
         ("latency", Row("AirPlay picture", "Lowest delay" if a.getboolean("low_latency") else "Smoothest")),
         ("sleep", Row("Turn screen off", f"After {mins} minutes" if mins else "Never")),
         ("clock", Row("Clock", "24-hour" if d.get("clock", "12h").strip().lower() == "24h" else "12-hour")),
+        ("style", Row("Style", STYLES[style_of(cfg)])),
     ]
     if m.getboolean("enabled"):
         items += [("auto_connect", Row("Moonlight: connect by itself", on_off(m.getboolean("auto_connect")))),
@@ -760,14 +820,15 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
         items += [("fans", Row("Fans", "Quiet" if fans.is_quiet(cfg["fans"].get("mode", "quiet"))
                                else "The iMac's own")),
                   ("fan_speeds", Row("Fan speeds", fan_speeds or "Unknown"))]
-    items += [("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
-              ("version", Row("ReScreen version", version)),
-              ("check_updates", Row("Check for updates", "", True)),
+    items += [("about", Row("About this iMac", "", True)),
+              ("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
+              ("version", Row(f"{STYLES[style_of(cfg)]} version", version)),
+              ("check_updates", Row("Check for updates", scheduled, True)),
               ("setup", Row("Run setup again", "", True)), ("done", Row("Done"))]
     return items
 
 
-CYCLING = {"pin", "latency", "sleep", "clock", "auto_connect", "moon_sound", "dvd_auto", "updates", "fans"}
+CYCLING = {"pin", "latency", "sleep", "clock", "style", "auto_connect", "moon_sound", "dvd_auto", "updates", "fans"}
 
 
 def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
@@ -790,6 +851,8 @@ def cycle_setting(cfg: configparser.ConfigParser, item: str, step: int,
         return ("display", "sleep_after_minutes", str(SLEEP_CHOICES[(i + step) % len(SLEEP_CHOICES)]))
     if item == "clock":
         return ("display", "clock", "12h" if cfg["display"].get("clock", "12h").strip().lower() == "24h" else "24h")
+    if item == "style":
+        return ("display", "style", "rescreen" if style_of(cfg) == "idisplay" else "idisplay")
     if item == "auto_connect":
         return yn("moonlight", "auto_connect")
     if item == "moon_sound":
@@ -829,6 +892,7 @@ ICON_COLORS = {
     "rescreen": ((96, 208, 255), (44, 116, 240)),
     "pair": ((150, 128, 255), (84, 58, 214)),
     "message": ((158, 162, 176), (92, 96, 110)),
+    "stats": ((96, 222, 150), (22, 140, 92)),
 }
 
 
@@ -982,6 +1046,11 @@ class Art:
                 d.polygon(pts, fill=255)
             d.ellipse(box(0.22, 0.22, 0.78, 0.78), fill=255)
             d.ellipse(box(0.39, 0.39, 0.61, 0.61), fill=0)
+        elif kind == "stats":
+            pts = [(0.16, 0.70), (0.32, 0.54), (0.46, 0.62), (0.62, 0.34), (0.84, 0.42)]
+            d.line([(x * S, y * S) for x, y in pts], fill=255, width=round(0.07 * S), joint="curve")
+            for x, y in pts:
+                d.ellipse(box(x - 0.045, y - 0.045, x + 0.045, y + 0.045), fill=255)
         elif kind == "rescreen":
             d.rounded_rectangle(box(0.15, 0.18, 0.85, 0.66), radius=0.06 * S, fill=255)
             d.rectangle(box(0.21, 0.24, 0.79, 0.56), fill=0)
@@ -1141,6 +1210,9 @@ class Painter:
             self.small.clear()
         if len(self.big) > 3:
             self.big.clear()
+        if v.desk is not None:
+            desktop.draw(self, v)
+            return
         if v.panel is not None:
             self.page(v.panel)
         else:
@@ -1268,20 +1340,25 @@ class Painter:
             self.image(0, 0, ("dim",), self.art.dimmed, big=True)
         else:
             c.create_rectangle(0, 0, W, H, fill=DIM_BG, outline="")
-        pw = p(1180 if pn.style == "list" else 1040)
+        pw = p(1180 if pn.style == "list" else 1040 if pn.media is None else 1320)
         pad = p(64)
         x1 = (W - pw) / 2
         inner = pw - 2 * pad
         cx = W / 2
         items = []
         y = pad
-        if pn.icon:
-            s = p(112)
-            items.append(self.icon(cx - s / 2, y, s, pn.icon, tags="pn"))
-            y += s + p(30)
-        t = self.text(cx, y, pn.title, 46, TEXT, "semibold", anchor="n", width=inner, justify="center", tags="pn")
-        items.append(t)
-        y = self.bottom(t) + p(18)
+        if pn.media is not None:
+            y = desktop.media_panel(self, pn, pn.media, x1, y, pw, pad)
+            items = list(c.find_withtag("pn"))[:1]
+        else:
+            if pn.icon:
+                s = p(112)
+                items.append(self.icon(cx - s / 2, y, s, pn.icon, tags="pn"))
+                y += s + p(30)
+            t = self.text(cx, y, pn.title, 46, TEXT, "semibold", anchor="n", width=inner, justify="center",
+                          tags="pn")
+            items.append(t)
+            y = self.bottom(t) + p(18)
         for line in pn.lines:
             if not line:
                 y += p(14)
@@ -1795,7 +1872,8 @@ class SettingsPage(Page):
 
     def items(self, app: App) -> list[tuple[str, Row]]:
         return settings_items(app.cfg, ssid=app.scanner.ssid, has_dvd=app.dvd_enabled(), version=app.version,
-                              has_disc=app.disc in DISC_IN, fan_speeds=app.fan_speeds())
+                              has_disc=app.disc in DISC_IN, fan_speeds=app.fan_speeds(),
+                              scheduled=app.scheduled_text())
 
     def panel(self, app: App) -> Panel:
         items = self.items(app)
@@ -1829,11 +1907,207 @@ class SettingsPage(Page):
                 app.eject()
             elif item == "check_updates":
                 app.check_for_updates()
+            elif item == "about":
+                app.open_stats()
             elif item == "setup":
                 app.close(self)
                 app.open(SetupPage())
             elif item == "done":
                 app.close(self)
+
+
+class ListPage(Page):
+    """Rows to choose from, like the settings: an app's own page."""
+    kind = "list"
+    title = ""
+    icon = ""
+
+    def __init__(self):
+        self.sel = 0
+
+    def items(self, app: App) -> list[tuple[str, Row]]:
+        raise NotImplementedError
+
+    def lines(self, app: App) -> list[str]:
+        return []
+
+    def heading(self, app: App) -> str:
+        return self.title
+
+    def panel(self, app: App) -> Panel:
+        items = self.items(app)
+        self.sel = max(0, min(self.sel, len(items) - 1))
+        return Panel(self.kind, self.heading(app), self.lines(app), [row for _, row in items], self.sel,
+                     icon=self.icon, style="list", keys=[("\u2191\u2193", "Choose"), ("Enter", "Select"),
+                                                         ("Esc", "Close")], max_rows=8, app=self.kind)
+
+    def key(self, app: App, event, action: str) -> None:
+        items = self.items(app)
+        item = items[self.sel][0] if items else ""
+        if action == "up":
+            self.sel = max(0, self.sel - 1)
+        elif action == "down":
+            self.sel = min(len(items) - 1, self.sel + 1)
+        elif action == "back" or (action == "select" and item == "done"):
+            app.close(self)
+        elif action in ("select", "left", "right"):
+            self.act(app, item, action)
+
+    def act(self, app: App, item: str, action: str) -> None:
+        pass
+
+
+class AirPlayPage(ListPage):
+    """iDisplay: the AirPlay app. Its name, its code, its picture."""
+    kind, title, icon = "airplay", "AirPlay", "airplay"
+
+    def lines(self, app: App) -> list[str]:
+        name = app.cfg["display"]["name"]
+        if not app.airplay_on:
+            return ["AirPlay is turned off in /etc/rescreen.conf."]
+        if not app.uxplay_ok:
+            return ["UxPlay isn't installed. Run the installer again with an internet connection."]
+        state = "Showing a screen now." if app.airplay_live else "Ready."
+        return [f"{state} On a Mac, iPhone or iPad: Control Center \u2192 Screen Mirroring \u2192 \u201c{name}\u201d."]
+
+    def items(self, app: App) -> list[tuple[str, Row]]:
+        rows = dict(settings_items(app.cfg, ssid="", has_dvd=False))
+        return [("name", rows["name"]), ("pin", rows["pin"]), ("latency", rows["latency"]), ("done", Row("Done"))]
+
+    def act(self, app: App, item: str, action: str) -> None:
+        if item == "name" and action != "left":
+            app.rename()
+        elif item == "pin":
+            if action == "select":
+                app.airplay_code()
+            else:
+                app.change_setting("pin", -1 if action == "left" else 1)
+        elif item == "latency":
+            app.change_setting("latency", -1 if action == "left" else 1)
+
+
+class MoonlightPage(ListPage):
+    """iDisplay: the Moonlight app. The computers it found, and its settings."""
+    kind, title, icon = "moonlight", "Moonlight", "moonlight"
+
+    def lines(self, app: App) -> list[str]:
+        if not app.cfg["moonlight"].getboolean("enabled"):
+            return ["Moonlight is turned off in /etc/rescreen.conf."]
+        if app.scanner.moonlight_ok is False:
+            return ["Moonlight isn't installed. Run the installer again with an internet connection."]
+        if not app.hosts:
+            return ["Looking for computers\u2026 Run Sunshine on the computer you want to show, on the same "
+                    "network or with an Ethernet cable straight to this iMac."]
+        return ["Choose a computer to show it. The first time, it pairs: type the code shown into Sunshine."]
+
+    def items(self, app: App) -> list[tuple[str, Row]]:
+        out: list[tuple[str, Row]] = []
+        streaming = app.session_host.name if app.session_kind == "stream" and app.session_alive() and \
+            app.session_host else ""
+        for i, host in enumerate(app.hosts[:9], start=1):
+            state = "Showing" if host.name == streaming else "Paired" if host.name in app.paired else "Pair"
+            out.append((f"host:{i}", Row(host.name, state, True)))
+        rows = dict(settings_items(app.cfg, ssid="", has_dvd=False))
+        out += [(k, rows[k]) for k in ("auto_connect", "moon_sound") if k in rows]
+        out += [("full", Row("Open the full Moonlight app", "", True)), ("done", Row("Done"))]
+        return out
+
+    def act(self, app: App, item: str, action: str) -> None:
+        if item.startswith("host:") and action == "select":
+            app.close(self)
+            app.host_key(int(item[5:]))
+        elif item in ("auto_connect", "moon_sound"):
+            app.change_setting(item, -1 if action == "left" else 1)
+        elif item == "full" and action == "select":
+            app.close(self)
+            app.open_moonlight()
+
+
+class DvdPage(Choice):
+    """iDisplay: the DVD Player app. Play, eject, and whether discs play by themselves."""
+
+    def __init__(self):
+        super().__init__("dvd", "DVD Player", [], [], icon="dvd")
+
+    def content(self, app: App):
+        info = app.dvd_info()
+        close = ("Close", None)
+        if info is None:
+            return "dvd", "No DVD drive", ["This iMac has no DVD drive, or DVDs are turned off."], [close]
+        auto = app.cfg["dvd"].getboolean("auto_play")
+        toggle = (f"Play when inserted: {on_off(auto)}", lambda: app.change_setting("dvd_auto", 1))
+
+        def play() -> None:
+            app.close(self)
+            app.play_dvd()
+
+        def eject() -> None:
+            app.close(self)
+            app.eject()
+        if info.state == "playing":
+            return "dvd", "Playing", ["The film is playing."], [("Eject", eject), close]
+        if info.state == "disc":
+            title = f"\u201c{info.title}\u201d" if info.title else "A DVD is in the drive"
+            return "dvd", title, [info.drive], [("Play", play), ("Eject", eject), toggle, close]
+        if info.state == "audio":
+            return "dvd", "That's a music CD", ["The DVD Player plays DVD films."], [("Eject", eject), close]
+        if info.state == "busy":
+            return "dvd", "Reading the disc\u2026", [info.drive], [("Eject", eject), close]
+        slot = "Slide a DVD into the slot." if info.drive == "Built-in SuperDrive" else "Put a DVD in the drive."
+        return "dvd", "No disc", [f"{slot} {'It plays by itself.' if auto else 'Then choose Play.'}"], [toggle, close]
+
+
+class NowPlayingPage(Page):
+    """Music over AirPlay: the song, its cover, and buttons the phone obeys."""
+    kind = "iplay"
+
+    def __init__(self, auto: bool = False):
+        self.sel = 1                    # play/pause
+        self.auto = auto                # opened by itself when the music started
+
+    def panel(self, app: App) -> Panel:
+        return Panel("iplay", "Now Playing", [], media=app.media(self.sel), app="iplay",
+                     keys=[("\u2190\u2192", "Choose"), ("Enter", "Select"), ("\u2191\u2193", "Volume"),
+                           ("Esc", "Close")])
+
+    def key(self, app: App, event, action: str) -> None:
+        k = getattr(event, "keysym", "")
+        if k == "XF86AudioNext":
+            app.media_command("next")
+        elif k == "XF86AudioPrev":
+            app.media_command("previous")
+        elif k in ("XF86AudioPlay", "XF86AudioPause", "space"):
+            app.media_command("playpause")
+        elif action == "left":
+            self.sel = max(0, self.sel - 1)
+        elif action == "right":
+            self.sel = min(2, self.sel + 1)
+        elif action == "select":
+            app.media_command(("previous", "playpause", "next")[self.sel])
+        elif action in ("up", "down"):
+            app.volume("+" if action == "up" else "-")
+        elif action == "back":
+            app.iplay_closed = app.song_key()
+            app.close(self)
+
+
+class StatsPage(ListPage):
+    """About this iMac (iDisplay: Statistics): everything about this Mac, and a speed test."""
+    kind, icon = "stats", "stats"
+
+    def heading(self, app: App) -> str:
+        return "Statistics" if app.style == "idisplay" else "About this iMac"
+
+    def items(self, app: App) -> list[tuple[str, Row]]:
+        out = [("speed", Row("Internet speed", app.speed or "Test it", not app.speed_running))]
+        out += [(f"info:{i}", Row(label, value)) for i, (label, value) in enumerate(app.stats_rows)]
+        if not app.stats_rows:
+            out.append(("info:", Row("Reading\u2026")))
+        return out + [("done", Row("Done"))]
+
+    def act(self, app: App, item: str, action: str) -> None:
+        if item == "speed" and action == "select":
+            app.run_speed_test()
 
 
 class SetupPage(Choice):
@@ -2004,6 +2278,20 @@ class App:
         self.xdotool_ok = shutil.which("xdotool") is not None
         self.version = read_version()
         self.fans_read: tuple[float, str | None] = (-1e9, None)
+        self.dock_sel = 0                          # iDisplay: the dock's chosen app
+        self.music = nowplaying.NowPlaying(STATE_DIR / "uxplay.log", STATE_DIR / "airplay-cover",
+                                           STATE_DIR / "airplay-remote")
+        self.iplay_closed: tuple | None = None    # the song whose Now Playing was closed: not again
+        self.volume_level: float | None = None
+        self.uxplay_audio: list[str] | None = None
+        self.stats_rows: list[tuple[str, str]] = []
+        self.stats_at = -1e9
+        self.speed, self.speed_running = "", False
+        self.scheduled = None if demo else load_schedule()
+        self.splash_until = 0.0
+        if style_of(cfg) == "idisplay" and not demo:
+            self.splash_until = time.monotonic() + 2.8     # the loading screen
+            root.after(90, self.animate_splash)
         self.overlay: Overlay | None = None
         self.hotkeys: subprocess.Popen | None = None
         self.hotkey_queue: queue.Queue[str] = queue.Queue()
@@ -2063,7 +2351,7 @@ class App:
                     self.uxplay.proc = None
                     self.uxplay_next = now + self.uxplay_backoff
                 if now >= self.uxplay_next:
-                    self.uxplay.start(uxplay_cmd(self.cfg, self.W, self.H))
+                    self.uxplay.start(self.uxplay_command())
             self.watch_airplay(now)
 
         # A Moonlight session or the DVD player ended
@@ -2104,8 +2392,23 @@ class App:
         if not busy and not self.blanked and self.root.focus_get() is None:
             self.root.focus_force()
 
+        # Music over AirPlay: Now Playing
+        if not self.demo:
+            self.watch_music()
+
+        # An update scheduled in Software Update
+        if self.scheduled and not self.demo and time.time() >= self.scheduled[0]:
+            tag = self.scheduled[1]
+            self.cancel_schedule()
+            log(f"Installing {tag}, as scheduled")
+            self.install_update(tag)
+
+        # Statistics stay fresh while they show
+        if self.pages and self.pages[-1].kind == "stats" and now - self.stats_at > 4:
+            self.refresh_stats()
+
         # The automatic updater says what it's doing
-        note = "" if self.demo else update_status()
+        note = "" if self.demo else update_status().replace("ReScreen", self.product)
         if note and not (self.toast and self.toast != note and now <= self.toast_until):
             self.flash(note, 3)
         if self.toast and now > self.toast_until:
@@ -2131,10 +2434,223 @@ class App:
         streaming = (self.session_host.name if self.session_kind == "stream" and self.session_alive()
                      and self.session_host else "")
         panel = self.pages[-1].panel(self) if self.pages else None
-        return make_view(self.cfg, now=datetime.datetime.now(), links=self.links, hosts=self.hosts,
-                         paired=self.paired.names, streaming=streaming, airplay=airplay,
-                         moonlight=moonlight, hostname=self.hostname, dvd=self.dvd_info(),
-                         ssid=self.scanner.ssid, panel=panel, toast=self.toast, toast_level=self.toast_level)
+        if panel is not None and not panel.app:
+            panel.app = getattr(self.pages[-1], "app", "")
+        v = make_view(self.cfg, now=datetime.datetime.now(), links=self.links, hosts=self.hosts,
+                      paired=self.paired.names, streaming=streaming, airplay=airplay,
+                      moonlight=moonlight, hostname=self.hostname, dvd=self.dvd_info(),
+                      ssid=self.scanner.ssid, panel=panel, toast=self.toast, toast_level=self.toast_level)
+        if self.style == "idisplay":
+            v.desk = self.desk(v)
+        return v
+
+    # -- the iDisplay style ------------------------------------------------
+
+    @property
+    def style(self) -> str:
+        return style_of(self.cfg)
+
+    @property
+    def product(self) -> str:
+        return STYLES[self.style]
+
+    def desk(self, v: View) -> desktop.Desk:
+        running = []
+        if self.airplay_live:
+            running.append("airplay")
+        if self.session_alive():
+            running.append("dvd" if self.session_kind == "dvd" else "moonlight")
+        if self.music.song is not None:
+            running.append("iplay")
+        disc = (self.disc_title or "") if self.dvd_enabled() and self.disc in ("disc", "audio") else None
+        now = time.monotonic()
+        splash = (now * 1.1) % 1.0 if now < self.splash_until else None
+        return make_desk(v, product=self.product, selected=self.dock_sel, running=tuple(running), links=self.links,
+                         ssid=self.scanner.ssid, disc=disc, splash=splash)
+
+    def animate_splash(self) -> None:
+        self.redraw()
+        if time.monotonic() < self.splash_until:
+            self.root.after(90, self.animate_splash)
+
+    def desk_key(self, keysym: str) -> bool:
+        """The desktop's own keys: choose an app in the dock, and open it."""
+        n = len(desktop.APPS)
+        if keysym in ("Left", "KP_Left", "XF86Back", "XF86AudioPrev"):
+            self.dock_sel = (self.dock_sel - 1) % n
+        elif keysym in ("Right", "KP_Right", "XF86Forward", "XF86AudioNext"):
+            self.dock_sel = (self.dock_sel + 1) % n
+        elif keysym in ("Return", "KP_Enter", "XF86AudioPlay", "XF86AudioPause"):   # the white remote's centre: ▶❚❚
+            self.open_app(desktop.APPS[self.dock_sel][0])
+        else:
+            return False
+        return True
+
+    def open_app(self, kind: str) -> None:
+        if kind == "airplay":
+            self.open(AirPlayPage())
+        elif kind == "moonlight":
+            self.open(MoonlightPage())
+        elif kind == "dvd":
+            self.open(DvdPage())
+        elif kind == "iplay":
+            self.open_now_playing()
+        elif kind == "stats":
+            self.open_stats()
+        elif kind == "update":
+            self.check_for_updates()
+        elif kind == "settings":
+            self.show_settings()
+        elif kind == "power":
+            self.show_power()
+
+    # -- music over AirPlay ------------------------------------------------
+
+    def song_key(self) -> tuple | None:
+        s = self.music.song
+        return None if s is None else (s.title, s.artist, s.album)
+
+    def watch_music(self) -> None:
+        changed = self.music.poll()
+        if not self.airplay_live:
+            if self.music.song is not None:
+                self.music.clear()
+                self.pages = [pg for pg in self.pages if not (pg.kind == "iplay" and getattr(pg, "auto", False))]
+            return
+        s = self.music.song
+        if (changed and s is not None and (s.title or s.artist) and not self.airplay_window and not self.pages
+                and self.song_key() != self.iplay_closed):
+            log(f"Now playing: {s.title} \u2014 {s.artist}")
+            self.open_now_playing(auto=True)
+
+    def open_now_playing(self, auto: bool = False) -> None:
+        self.volume_level = 0.6 if self.demo else dvdplayer.read_volume()
+        self.open(NowPlayingPage(auto))
+
+    def media(self, sel: int) -> desktop.Media:
+        s = self.music.song
+        if s is None or not (s.title or s.artist):
+            name = self.cfg["display"]["name"]
+            return desktop.Media("Not playing", f"Play music on an iPhone, iPad or Mac, and choose \u201c{name}\u201d "
+                                 "for AirPlay.", playing=False, volume=self.volume_level, controls=False, selected=sel)
+        path, stamp = self.music.cover()
+        return desktop.Media(s.title, s.artist, s.album, path, stamp, s.playing, round(self.music.position()),
+                             s.length, self.volume_level, self.demo or self.music.remote() is not None, sel)
+
+    def media_command(self, cmd: str) -> None:
+        """Ask the phone to play/pause, skip or go back (DACP)."""
+        if self.demo:
+            if cmd == "playpause":
+                self.music.toggled()
+            self.flash(f"(demo) {cmd}")
+            return
+        remote = self.music.remote()
+        if remote is None:
+            self.flash("Use the device that's playing")
+            return
+        if cmd == "playpause":
+            self.music.toggled()
+
+        def done(result: object) -> None:
+            ok, why = result if isinstance(result, tuple) else (False, "no answer")
+            if not ok:
+                log(f"Now Playing: {cmd} didn't reach the device: {why}")
+                self.flash("The device didn't answer")
+        self.background(lambda: nowplaying.send(cmd, remote), done)
+
+    # -- statistics --------------------------------------------------------
+
+    def open_stats(self) -> None:
+        self.open(StatsPage())
+        self.refresh_stats()
+
+    def refresh_stats(self) -> None:
+        self.stats_at = time.monotonic()
+        if self.demo:
+            self.stats_rows = [("Model", "iMac (21.5-inch, Mid 2011)"), ("Processor", "Intel Core i5-2400S (4 threads)"),
+                               ("Memory", "8 GB \u00b7 5.2 GB free"), ("Graphics", "AMD Radeon HD 6750M"),
+                               ("Storage", "212 GB free of 500 GB"),
+                               ("Temperatures", "Processor 48 \u00b0C \u00b7 Graphics 55 \u00b0C \u00b7 Drive 38 \u00b0C"),
+                               ("Fans", self.fan_speeds() or ""), ("Network", self.network_summary()),
+                               ("System", "Debian 13, trixie \u00b7 Linux 6.12"), ("Running for", "3 hours, 12 minutes"),
+                               (f"{self.product} version", self.version)]
+            return
+        args = (self.product, self.version, self.network_summary(), self.fan_speeds())
+
+        def got(rows: object) -> None:
+            if isinstance(rows, list):
+                self.stats_rows = rows
+        self.background(lambda: stats.info(*args), got)
+
+    def run_speed_test(self) -> None:
+        if self.speed_running:
+            return
+        if self.demo:
+            self.speed = stats.result_text({"down": 84.2, "up": 11.6, "ping": 18})
+            return
+        self.speed_running, self.speed = True, "Starting\u2026"
+
+        def progress(text: str) -> None:
+            self.speed = text             # from the test's thread: one assignment, safe
+
+        def test() -> tuple[str, object]:
+            try:
+                return "ok", stats.speed_test(progress)
+            except Exception as e:  # noqa: BLE001  (say so on screen)
+                return "error", f"{type(e).__name__}: {e}"
+
+        def done(result: object) -> None:
+            self.speed_running = False
+            kind, value = result if isinstance(result, tuple) else ("error", "no answer")
+            if kind == "ok" and isinstance(value, dict):
+                self.speed = stats.result_text(value)
+                log(f"Speed test: {self.speed}")
+            else:
+                self.speed = "Couldn't test: check the network"
+                log(f"Speed test failed: {value}")
+        self.background(test, done)
+
+    # -- scheduled updates -------------------------------------------------
+
+    def scheduled_text(self) -> str:
+        if not self.scheduled:
+            return ""
+        when = datetime.datetime.fromtimestamp(self.scheduled[0])
+        return f"Scheduled {format_clock(when, self.cfg['display'].get('clock', '12h'))}"
+
+    def schedule_update(self, new: str, when: datetime.datetime) -> None:
+        self.pages = []
+        self.scheduled = (when.timestamp(), new)
+        if not self.demo:
+            try:
+                schedule_file().write_text(f"{when.timestamp():.0f} {new}\n")
+            except OSError as e:
+                log(f"Couldn't save the scheduled update: {e}")
+        log(f"Update to {new} scheduled for {when:%Y-%m-%d %H:%M}")
+        self.flash(f"{self.product} {new} will install at {format_clock(when, self.cfg['display'].get('clock', '12h'))}", 4)
+
+    def cancel_schedule(self) -> None:
+        self.scheduled = None
+        if not self.demo:
+            schedule_file().unlink(missing_ok=True)
+
+    def schedule_menu(self, new: str) -> None:
+        now = datetime.datetime.now()
+        clock = self.cfg["display"].get("clock", "12h")
+        tonight = next_time_at(2, now)
+        hour = now.replace(second=0, microsecond=0) + datetime.timedelta(hours=1)
+        self.open_in("update", Choice("schedule", "Schedule the update",
+                                      [f"{self.product} {new} installs at the time you choose, while the iMac is on. "
+                                       "The screen restarts by itself once nothing is showing."],
+                                      [(f"Tonight at {format_clock(tonight, clock)}", lambda: self.schedule_update(new, tonight)),
+                                       (f"In an hour ({format_clock(hour, clock)})", lambda: self.schedule_update(new, hour)),
+                                       ("Cancel", None)], icon="rescreen"))
+
+    def open_in(self, app: str, page: Page) -> Page:
+        """Open a page as part of an app (its window title in the iDisplay style)."""
+        page.app = app  # type: ignore[attr-defined]
+        self.open(page)
+        return page
 
     def redraw(self) -> None:
         if self.airplay_window:
@@ -2159,6 +2675,15 @@ class App:
         self.last_drawn = key
 
     # -- AirPlay -----------------------------------------------------------
+
+    def uxplay_command(self) -> list[str]:
+        if self.uxplay_audio is None:
+            self.uxplay_audio = uxplay_audio_options(STATE_DIR)
+            log("UxPlay's audio options: " + (" ".join(self.uxplay_audio) or "none (an older UxPlay)"))
+        cmd = uxplay_cmd(self.cfg, self.W, self.H) + self.uxplay_audio
+        # Its output goes to a file, where C programs keep it back in big pieces; line by line,
+        # Now Playing sees a new song straight away.
+        return (["stdbuf", "-oL", "-eL"] + cmd) if shutil.which("stdbuf") else cmd
 
     def restart_uxplay(self, why: str) -> None:
         log(f"Restarting UxPlay ({why})")
@@ -2195,7 +2720,7 @@ class App:
             log("The AirPlay device disconnected: closing its picture")
             sh(["xdotool", "windowunmap", str(win)])
             self.restart_uxplay("the device disconnected and its picture was still up")
-            self.uxplay.start(uxplay_cmd(self.cfg, self.W, self.H))
+            self.uxplay.start(self.uxplay_command())
             self.airplay_window, self.airplay_lost = 0, 0.0
             self.fill_tries.clear()
             self.taken_over.clear()
@@ -2343,11 +2868,12 @@ class App:
         """Settings -> Check for updates: ask GitHub for the newest release, and offer to install it."""
         already = update_status()
         if already:
-            self.open(message("Already updating", [already + "."], icon="rescreen"))
+            self.open_in("update", message("Already updating", [already.replace("ReScreen", self.product) + "."],
+                                           icon="rescreen"))
             return
-        page = Busy("Checking for updates\u2026", ["Asking GitHub for the newest version of ReScreen."],
-                    icon="rescreen")
-        self.open(page)
+        page = self.open_in("update", Busy("Checking for updates\u2026",
+                                           [f"Asking GitHub for the newest version of {self.product}."],
+                                           icon="rescreen"))
         repo = self.cfg["updates"].get("repository", "").strip() or update.DEFAULT_REPO
 
         def ask() -> tuple[str, str]:
@@ -2367,22 +2893,32 @@ class App:
         kind, value = result if isinstance(result, tuple) else ("error", "no answer")
         if kind != "ok":
             log(f"Couldn't check for updates: {value}")
-            self.open(message("Couldn't check for updates",
-                              ["The iMac couldn't reach GitHub, where new versions come from. Check its network "
-                               "connection, then try again.", f"Details: {value}"], icon="rescreen"))
+            self.open_in("update", message("Couldn't check for updates",
+                                           ["The iMac couldn't reach GitHub, where new versions come from. Check its "
+                                            "network connection, then try again.", f"Details: {value}"],
+                                           icon="rescreen"))
             return
         if not update.is_newer(value, self.version):
             log(f"Checked for updates: {self.version} is the newest ({value})")
-            self.open(message("ReScreen is up to date",
-                              [f"This iMac has version {self.version}, the newest."], icon="rescreen"))
+            if self.scheduled:
+                self.cancel_schedule()                 # nothing left to install
+            self.open_in("update", message(f"{self.product} is up to date",
+                                           [f"This iMac has version {self.version}, the newest."], icon="rescreen"))
             return
         new = update.norm(value)
         log(f"Checked for updates: {new} is available")
-        self.open(Choice("update", f"ReScreen {new} is available",
-                         [f"This iMac has version {self.version}.",
-                          "Installing takes 10 to 20 minutes, while the standby screen shows. Then the screen "
-                          "restarts by itself. Your settings are kept."],
-                         [("Install now", lambda: self.install_update(new)), ("Not now", None)], icon="rescreen"))
+        lines = [f"This iMac has version {self.version}.",
+                 "Installing takes 10 to 20 minutes. Then the screen restarts by itself, once nothing is "
+                 "showing. Your settings are kept."]
+        choices: list[tuple[str, Callable | None]] = [("Update now", lambda: self.install_update(new))]
+        if self.scheduled:
+            lines.append(f"{self.scheduled_text()}.")
+            choices.append(("Cancel the scheduled update", lambda: (self.cancel_schedule(), self.close(chosen))))
+        else:
+            choices.append(("Schedule the update\u2026", lambda: (self.close(chosen), self.schedule_menu(new))))
+        choices.append(("Not now", None))
+        chosen = self.open_in("update", Choice("update", f"{self.product} {new} is available", lines, choices,
+                                               icon="rescreen"))
 
     def install_update(self, new: str) -> None:
         self.pages = []
@@ -2398,7 +2934,8 @@ class App:
                                f"Details: {err.strip() or f'exit {rc}'}"], icon="rescreen"))
             return
         log(f"Installing {new}, as asked in the settings")
-        self.flash(f"Updating ReScreen to {new}\u2026", 4)
+        self.cancel_schedule()
+        self.flash(f"Updating {self.product} to {new}\u2026", 4)
 
     def eject(self) -> None:
         if self.drive is None:
@@ -2604,6 +3141,8 @@ class App:
             self.sleep_after = max(0.0, self.cfg["display"].getfloat("sleep_after_minutes", fallback=10.0)) * 60
         if (section, key) in (("display", "name"), ("airplay", "pin"), ("airplay", "low_latency")):
             self.uxplay_restart = True
+        if (section, key) == ("display", "style"):
+            self.flash(f"Style: {self.product}")
         return True
 
     # -- keys --------------------------------------------------------------
@@ -2613,9 +3152,10 @@ class App:
         self.activity()
         if was_blank:
             return                      # the first key only wakes the screen
+        self.splash_until = 0.0         # a key ends the loading screen
         if self.pages:
             self.pages[-1].key(self, event, nav_action(event.keysym))
-        else:
+        elif not (self.style == "idisplay" and self.desk_key(event.keysym)):
             self.standby_key(standby_action(event.keysym))
         self.redraw()
 
@@ -2704,8 +3244,10 @@ class App:
         self.redraw()
 
     def showing_something(self) -> bool:
-        """Is a film, Moonlight or an AirPlay picture covering the standby screen?"""
-        return self.session_alive() or self.airplay_live
+        """Is a film, Moonlight or an AirPlay picture covering the standby screen? (Not music alone:
+        then the screen shows Now Playing.)"""
+        return (self.session_alive() or bool(self.airplay_window)
+                or (self.airplay_live and self.music.song is None))
 
     def show_overlay(self, text: str, level: float) -> None:
         try:
@@ -2717,9 +3259,11 @@ class App:
 
     def volume(self, step: str) -> None:
         if self.demo:
+            self.volume_level = 0.4
             self.flash("Volume", level=0.4)
             return
         text, level = dvdplayer.change_volume(step)
+        self.volume_level = level
         self.flash("Volume" if level is not None else text, level=level)
 
     def system(self, cmd: list[str]) -> None:

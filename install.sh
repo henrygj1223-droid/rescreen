@@ -136,7 +136,7 @@ PKGS=(
     # Display session
     xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-radeon xinit x11-xserver-utils
     libgl1-mesa-dri matchbox-window-manager unclutter-xfixes python3-tk fonts-inter fonts-dejavu-core
-    xdotool wmctrl python3-pil python3-pil.imagetk
+    xdotool wmctrl python3-pil python3-pil.imagetk pciutils
     # The iMac's Radeon graphics and hardware video decoding
     firmware-amd-graphics mesa-va-drivers mesa-vdpau-drivers vainfo intel-microcode
     # AirPlay receiver
@@ -205,10 +205,31 @@ for g in video audio render cdrom; do
 done
 KIOSK_HOME="$(getent passwd "$KIOSK_USER" | cut -d: -f6)"
 
+# While this runs, the settings file may change: the boot screen catches up at the end.
+[ "$IN_INSTALLER" != 1 ] && systemctl stop rescreen-style.path >/dev/null 2>&1 || true
+
 install -d -m 0755 "$LIB"
 install -m 0755 "$FILES/home.py" "$LIB/home.py"
 install -m 0755 "$FILES/dvdplayer.py" "$LIB/dvdplayer.py"
 install -m 0755 "$FILES/hotkeys.py" "$LIB/hotkeys.py"
+# The iDisplay style (Settings -> Style), music over AirPlay, and About this iMac
+install -m 0644 "$FILES/desktop.py" "$LIB/desktop.py"
+install -m 0644 "$FILES/nowplaying.py" "$LIB/nowplaying.py"
+install -m 0644 "$FILES/stats.py" "$LIB/stats.py"
+# ...and its boot screen, which follows the style (style.py, as root)
+install -m 0755 "$FILES/style.py" "$LIB/style.py"
+install -m 0644 "$FILES/rescreen-style.path" /etc/systemd/system/rescreen-style.path
+install -m 0644 "$FILES/rescreen-style.service" /etc/systemd/system/rescreen-style.service
+THEME=/usr/share/plymouth/themes/idisplay
+install -d -m 0755 "$THEME"
+install -m 0644 "$FILES"/plymouth/idisplay/* "$THEME/"
+for t in "$THEME"/throbber-*.png; do cp "$t" "${t/throbber-/animation-}"; done
+for f in bullet capslock entry keyboard keymap-render lock bgrt-fallback; do
+    # the small pictures for password prompts, from Debian's own spinner theme
+    if [ -f "/usr/share/plymouth/themes/spinner/$f.png" ]; then
+        cp "/usr/share/plymouth/themes/spinner/$f.png" "$THEME/"
+    fi
+done
 install -m 0644 "$FILES/kbdconfig" "$LIB/kbdconfig"
 install -m 0755 "$FILES/session.sh" "$LIB/session.sh"
 install -m 0755 "$FILES/firstboot.sh" "$LIB/firstboot.sh"
@@ -357,7 +378,8 @@ if [ "$IN_INSTALLER" != 1 ] && [ -w /proc/sys/dev/cdrom/autoclose ]; then
     echo 0 > /proc/sys/dev/cdrom/autoclose || true
 fi
 
-systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer rescreen-fans.service >/dev/null
+systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer rescreen-fans.service \
+    rescreen-style.path >/dev/null
 if [ "$IN_INSTALLER" != 1 ]; then
     systemctl start rescreen-update.timer >/dev/null 2>&1 || true
     modprobe -a applesmc drivetemp >/dev/null 2>&1 || true
@@ -384,10 +406,12 @@ if [ "$MACOS_MODE" = grub ]; then
 else
     rm -f /etc/grub.d/40_rescreen_macos
 fi
-plymouth-set-default-theme spinner >/dev/null 2>&1 || true
+# The boot screen: Debian's spinner, or the iDisplay picture (Settings -> Style).
+python3 "$LIB/style.py" --no-initramfs || plymouth-set-default-theme spinner >/dev/null 2>&1 || true
 update-initramfs -u
 update-grub
 grub-set-default 0
+[ "$IN_INSTALLER" != 1 ] && systemctl start rescreen-style.path >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------
 say "All set"

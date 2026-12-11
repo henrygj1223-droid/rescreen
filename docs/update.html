@@ -36,10 +36,10 @@
 <div class="band">
   <div class="eyebrow">ReScreen · December 2026</div>
   <h1>Updating ReScreen</h1>
-  <p>What's new in version 2.5, how to put it on the iMac, and what to try afterwards.</p>
+  <p>What's new in version 3.0, how to put it on the iMac, and what to try afterwards.</p>
   <div class="facts">
     <div><b>10 to 20 minutes</b>Mostly the iMac downloading. Your settings are kept, and macOS isn't touched.</div>
-    <div><b>Already on 2.1 or later?</b>Then skip this: the iMac installs 2.5 by itself, at night. Settings shows the version.</div>
+    <div><b>Already on 2.1 or later?</b>Then skip this: the iMac installs 3.0 by itself, at night. Settings shows the version.</div>
     <div><b>Three ways</b>On the iMac straight from GitHub, from your own computer, or with a USB stick.</div>
   </div>
 </div>
@@ -47,23 +47,39 @@
 <!-- ============================== 1 ============================== -->
 <section>
   <h2><span class="num">1</span>What's new</h2>
-  <p class="lede">Your new bug list, and what version 2.5 does about each item.</p>
+  <p class="lede">Your new bug list, and what versions 2.5 and 3.0 do about each item.</p>
   <table>
     <thead><tr><th style="width:27%">You reported</th><th>What it does now</th></tr></thead>
-    <tr><td>Disc will not eject <span style="color:var(--muted)">(12/9/26)</span></td><td>Before, ReScreen asked the drive once
+    <tr><td>The new name, iDisplay, and a new look like Mac OS, with a menu bar, a dock, and an app for each function;
+      and a way to pick between the two styles</td><td><strong>3.0:</strong> Settings → <em>Style</em> → <em>iDisplay</em>.
+      The name becomes iDisplay, with a menu bar (the open app, AirPlay's status, the network, date and time) and a dock:
+      AirPlay, Moonlight, DVD Player, iPlay, Statistics, Software Update, Settings and Power. <kbd>←</kbd> <kbd>→</kbd>
+      choose an app, <kbd>Enter</kbd> opens it in a window, <kbd>Esc</kbd> closes it. <em>Style</em> →
+      <em>ReScreen</em> brings back the original look, which stays the one the iMac starts with until you change it.
+      The icons and the desktop picture (a lake at dusk) are drawn new for iDisplay, rather than copied from Apple or
+      from the pictures on your list, so nothing in it belongs to anyone else.</td></tr>
+    <tr><td>Software Update, as its own app</td><td><strong>3.0:</strong> it checks as soon as it opens. When there's a new
+      version: <em>Update now</em>, or <em>Schedule the update…</em> for tonight at 2:00 AM or in an hour (the iMac must be
+      on then). In the original style it's Settings → <em>Check for updates</em>, with the same choices.</td></tr>
+    <tr><td>A new loading screen</td><td><strong>3.0:</strong> in the iDisplay style the iMac starts with the iDisplay picture
+      and a loading circle below it. The start-up picture follows the style from the next restart.</td></tr>
+    <tr><td>iPlay, an AirPlay speaker app</td><td><strong>3.0:</strong> play music on an iPhone, iPad or Mac and choose
+      <em>iMac Display</em> as the speaker. iPlay opens by itself: the cover, big; back, play/pause and skip below it; a
+      volume slider; and where the song is, along the bottom. <kbd>←</kbd> <kbd>→</kbd> <kbd>Enter</kbd> press the buttons,
+      <kbd>↑</kbd> <kbd>↓</kbd> the volume. In the original style it's <em>Now Playing</em>.</td></tr>
+    <tr><td>Statistics: a speed test, and the Mac's details</td><td><strong>3.0:</strong> the model, processor, memory,
+      graphics, free space, temperatures, fans, network and version, kept up to date while it's open, and an internet speed
+      test (download, upload, response time). In the original style: Settings → <em>About this iMac</em>.</td></tr>
+    <tr><td>Disc will not eject <span style="color:var(--muted)">(12/9/26)</span></td><td><strong>2.5:</strong> before, ReScreen asked the drive once
       and took its word for it. Now it checks that the disc really came out. If the drive says yes but keeps the disc,
       ReScreen sends the drive's own eject command, then tries every other way it knows; if the disc is still in, the
       screen says so instead of only <em>Ejecting…</em>. The on-screen control: Settings → <em>Eject the disc</em>
       (<span class="btn">MENU</span> on the remote). If it still won't come out, send the notes (section 4).</td></tr>
-    <tr><td>A custom AirPlay code <span style="color:var(--muted)">(12/9/26)</span></td><td>Settings → <em>AirPlay code</em>,
+    <tr><td>A custom AirPlay code <span style="color:var(--muted)">(12/9/26)</span></td><td><strong>2.5:</strong> Settings → <em>AirPlay code</em>,
       then <kbd>Enter</kbd>: <em>Type your own code</em> (any four digits), make one up, or turn the code off.</td></tr>
-    <tr><td>Easier brightness <span style="color:var(--muted)">(12/10/26)</span></td><td>The brightness keys
+    <tr><td>Easier brightness <span style="color:var(--muted)">(12/10/26)</span></td><td><strong>2.5:</strong> the brightness keys
       (<kbd>F1</kbd> <kbd>F2</kbd> on an Apple keyboard) now work during a DVD, Moonlight and AirPlay too, with a level
       bar on top of the picture. On the standby screen, <kbd>↑</kbd> <kbd>↓</kbd> work as well.</td></tr>
-    <tr><td>The new name and look, Software Update, the loading screen, and the new apps</td><td>Coming in 3.0, as
-      Settings → <em>Style</em> → <em>iDisplay</em>: a desktop with a menu bar and a dock, an app for each function, a
-      Software Update app (check, update now, or schedule it), a Now Playing screen for music, statistics with a speed
-      test, and the new loading screen. All its pictures and icons will be drawn new for it.</td></tr>
   </table>
   <p>Marked done on your list: mirroring in one window (2.2), automatic updates (2.2; Settings → <em>Check for
   updates</em> since 2.4), and the fan controller (2.3). Section 3 has checks for those too.</p>
@@ -205,7 +221,20 @@
 <!-- ============================== 3 ============================== -->
 <section>
   <h2 style="margin-top:22pt"><span class="num">3</span>After the update: try these</h2>
-  <p class="lede">What's new in 2.5 first, then the earlier items. Tick what works; note what doesn't.</p>
+  <p class="lede">What's new in 3.0 first, then the earlier items. Tick what works; note what doesn't.</p>
+
+  <h3>New in 3.0</h3>
+  <ul class="check">
+    <li>Settings → <em>Style</em> → <em>iDisplay</em>. The desktop appears, with the menu bar and the dock. Open each app
+      with <kbd>←</kbd> <kbd>→</kbd> and <kbd>Enter</kbd>, and close it with <kbd>Esc</kbd>.</li>
+    <li>Play music on an iPhone and choose <em>iMac Display</em> as the AirPlay speaker. iPlay opens with the song and its
+      cover. Try play/pause, skip, and <kbd>↑</kbd> <kbd>↓</kbd> for the volume.</li>
+    <li>Statistics → <em>Internet speed</em> → <kbd>Enter</kbd>. After about 30 seconds it shows the speeds.</li>
+    <li>Software Update says the iMac is up to date. When a newer version comes out, try <em>Schedule the update…</em>.</li>
+    <li>Wait a minute, then restart (<kbd>P</kbd>, then <kbd>R</kbd>). The iMac starts with the iDisplay picture and a
+      loading circle.</li>
+    <li>Settings → <em>Style</em> → <em>ReScreen</em> brings back the original look.</li>
+  </ul>
 
   <h3>New in 2.5</h3>
   <ul class="check">
@@ -222,7 +251,7 @@
       to bottom in one piece, with black bars at the sides: no separate window, and no standby screen beside it.</li>
     <li>Settings (<kbd>S</kbd>, or <span class="btn">MENU</span> on the remote), near the bottom: <em>Fans</em> says
       <em>Quiet</em>; <em>Fan speeds</em> shows the drive fan near 1,100 (note all three if a fan is still loud);
-      <em>Automatic updates</em> says <em>On</em>; <em>ReScreen version</em> says <em>2.5</em>; <em>Check for updates</em>
+      <em>Automatic updates</em> says <em>On</em>; <em>ReScreen version</em> says <em>3.0</em>; <em>Check for updates</em>
       says <em>ReScreen is up to date</em>.</li>
   </ul>
 

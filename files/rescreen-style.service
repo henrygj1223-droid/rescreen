@@ -1,0 +1,8 @@
+[Unit]
+Description=ReScreen: the boot screen follows Settings -> Style
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/rescreen/style.py
+Nice=10
+TimeoutStartSec=20min

@@ -10,7 +10,8 @@ differ slightly from the real screen.
     python3 tools/preview.py out.svg [--size 2560x1440] [--screen NAME] [--toast TEXT]
 
 Screens: standby, standby-disc, standby-nodvd, settings, settings-fans, update, setup, setup-name,
-setup-network, setup-done, wifi, password, power, pair, message.
+setup-network, setup-done, wifi, password, power, pair, message, nowplaying, stats, airplay-app,
+moonlight-app, dvd-app, schedule, splash. --style idisplay draws them in the iDisplay style.
 """
 
 from __future__ import annotations
@@ -192,6 +193,9 @@ class SvgCanvas:
                     b = it["box"]
                     it["box"] = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy]
 
+    def find_withtag(self, tag) -> tuple[int, ...]:
+        return tuple(i for i in self.order if tag in self.items[i]["tags"])
+
     def tag_lower(self, item, below) -> None:
         self.order.remove(item)
         self.order.insert(self.order.index(below), item)
@@ -251,6 +255,7 @@ def smooth_path(pts) -> str:
 
 class FakeScanner:
     ssid = "Home Network"
+    moonlight_ok = True
 
 
 class FakeApp:
@@ -275,10 +280,55 @@ class FakeApp:
     def background(self, fn, done):
         pass
 
+    scheduled = None
+
+    def scheduled_text(self) -> str:
+        return ""
+
+    def open_in(self, app: str, page):
+        page.app = app
+        self.open(page)
+        return page
+
+    @property
+    def style(self) -> str:
+        return home.style_of(self.cfg)
+
+    @property
+    def product(self) -> str:
+        return home.STYLES[self.style]
+
+    # for the iDisplay apps' pages
+    hosts = home.demo_hosts()
+    paired = {"Studio-PC"}
+    session_host, session_kind = None, ""
+    airplay_on = uxplay_ok = True
+    airplay_live = False
+    speed, speed_running = "\u2193 84 Mbps   \u2191 12 Mbps   \u00b7   18 ms", False
+    stats_rows = [("Model", "iMac (21.5-inch, Mid 2011)"), ("Processor", "Intel Core i5-2400S (4 threads)"),
+                  ("Memory", "8 GB \u00b7 5.2 GB free"), ("Graphics", "AMD Radeon HD 6750M"),
+                  ("Storage", "212 GB free of 500 GB"),
+                  ("Temperatures", "Processor 48 \u00b0C \u00b7 Graphics 55 \u00b0C \u00b7 Drive 38 \u00b0C"),
+                  ("Fans", "CPU 940 \u00b7 Drive 1100 \u00b7 DVD 1200 rpm"),
+                  ("Network", "Connected to \u201cHome Network\u201d over Wi-Fi."),
+                  ("System", "Debian 13, trixie \u00b7 Linux 6.12"), ("Running for", "3 hours, 12 minutes")]
+
+    def session_alive(self) -> bool:
+        return False
+
+    def dvd_info(self):
+        return home.DvdInfo("Built-in SuperDrive", "disc", "Planet Earth") if self._dvd else None
+
+    def media(self, sel: int):
+        import desktop
+        return desktop.Media("Evening Light", "The Quiet Hours", "Lakeside Sessions", playing=True, position=83,
+                             length=214, volume=0.6, selected=sel)
+
 
 SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "update", "airplay-code",
            "airplay-code-type", "setup", "setup-name", "setup-network",
-           "setup-done", "wifi", "password", "power", "pair", "message"]
+           "setup-done", "wifi", "password", "power", "pair", "message",
+           "nowplaying", "stats", "airplay-app", "moonlight-app", "dvd-app", "schedule", "splash"]
 
 
 def page_for(screen: str, app: FakeApp):
@@ -325,6 +375,21 @@ def page_for(screen: str, app: FakeApp):
         shown[-1].choices[1][1]()                                    # Type your own code...
         shown[-1].text = "24"
         return shown[-1]
+    if screen == "nowplaying":
+        return home.NowPlayingPage()
+    if screen == "stats":
+        return home.StatsPage()
+    if screen == "airplay-app":
+        return home.AirPlayPage()
+    if screen == "moonlight-app":
+        return home.MoonlightPage()
+    if screen == "dvd-app":
+        return home.DvdPage()
+    if screen == "schedule":
+        shown = []
+        app.open = shown.append
+        home.App.schedule_menu(app, "3.1")
+        return shown[-1]
     if screen == "update":
         app.pages = []
         app.version = "2.3"
@@ -340,9 +405,10 @@ def page_for(screen: str, app: FakeApp):
 
 
 def make(width: int, height: int, screen: str = "standby", toast: str = "", level: float | None = None,
-         art: bool = True):
+         art: bool = True, style: str = "rescreen", selected: int = 0):
     """Draw a screen. Returns (canvas, view)."""
     cfg = home.load_config(Path("/nonexistent"))
+    cfg.set("display", "style", style)
     app = FakeApp(cfg, dvd=screen != "standby-nodvd")
     page = page_for(screen, app)
     dvd = None
@@ -353,6 +419,13 @@ def make(width: int, height: int, screen: str = "standby", toast: str = "", leve
                           hosts=home.demo_hosts(), paired={"Studio-PC"}, streaming="", airplay="ready",
                           moonlight="ok", hostname="imac-display", dvd=dvd, ssid="Home Network",
                           panel=page.panel(app) if page else None, toast=toast, toast_level=level)
+    if page is not None and view.panel is not None and not view.panel.app:
+        view.panel.app = getattr(page, "app", "")
+    if style == "idisplay" or screen == "splash":
+        view.desk = home.make_desk(view, product="iDisplay", selected=selected, running=("airplay",),
+                                   links=home.demo_links(), ssid="Home Network",
+                                   disc="Planet Earth" if screen == "standby-disc" else None,
+                                   splash=0.25 if screen == "splash" else None)
     canvas = SvgCanvas(width, height)
     use_art = None
     if art:
@@ -367,8 +440,8 @@ def make(width: int, height: int, screen: str = "standby", toast: str = "", leve
 
 
 def render(width: int, height: int, screen: str = "standby", toast: str = "", level: float | None = None,
-           art: bool = True) -> str:
-    return make(width, height, screen, toast, level, art)[0].svg()
+           art: bool = True, style: str = "rescreen", selected: int = 0) -> str:
+    return make(width, height, screen, toast, level, art, style, selected)[0].svg()
 
 
 def main() -> int:
@@ -379,9 +452,12 @@ def main() -> int:
     ap.add_argument("--toast", default="")
     ap.add_argument("--level", type=float, default=None, help="for --toast: a bar from 0 to 1")
     ap.add_argument("--plain", action="store_true", help="draw as if Pillow weren't installed")
+    ap.add_argument("--style", choices=list(home.STYLES), default="rescreen", help="Settings -> Style")
+    ap.add_argument("--dock", type=int, default=0, help="iDisplay: the dock's chosen app (0 = AirPlay)")
     a = ap.parse_args()
     w, h = (int(v) for v in a.size.split("x"))
-    Path(a.out).write_text(render(w, h, a.screen, a.toast, a.level, not a.plain), encoding="utf-8")
+    Path(a.out).write_text(render(w, h, a.screen, a.toast, a.level, not a.plain, a.style, a.dock),
+                           encoding="utf-8")
     print(f"Wrote {a.out}")
     return 0
 

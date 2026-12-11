@@ -25,6 +25,14 @@ page covers installing, updating and building ReScreen.
 - **Nothing showing for 10 minutes:** the screen turns off. A key, the remote, a device or a disc wakes it.
 - **Quiet fans:** the hard drive fan follows the drive's own temperature, so it doesn't race when the
   drive's original sensor is gone (as after an SSD upgrade). See [Fans](#fans).
+- **Music:** music sent over AirPlay shows *Now Playing*: the cover, the song, back, play/pause and
+  skip (sent to the phone over DACP), the volume, and where the song is.
+- **About this iMac:** the iMac's parts, temperatures, fans and network, and an internet speed test.
+- **Updates:** automatic at night, or Settings → *Check for updates*: install now, or schedule it.
+- **Two styles:** ReScreen's own (the default, pictured above), or *iDisplay* (Settings → *Style*): a
+  desktop with a menu bar, a dock of apps (AirPlay, Moonlight, DVD Player, iPlay, Statistics,
+  Software Update, Settings, Power) and windows, and its own start-up screen. All its pictures and
+  icons are drawn by ReScreen's own code.
 
 ## What can connect
 
@@ -273,7 +281,7 @@ fork) does this on Windows, BetterDisplay on a Mac.
 
 | Key | Apple Remote | Does |
 |---|---|---|
-| S | MENU | Settings: name, Wi-Fi, AirPlay code, picture, screen sleep, clock, Moonlight, DVDs, updates |
+| S | MENU | Settings: name, Wi-Fi, AirPlay code, picture, screen sleep, clock, style, Moonlight, DVDs, updates |
 | 1–9 | | Show that Moonlight computer, or pair with it the first time |
 | M | | The full Moonlight app, to add a computer by its address |
 | D | ▶❚❚ | Play the DVD in the drive |
@@ -284,7 +292,8 @@ fork) does this on Windows, BetterDisplay on a Mac.
 | Ctrl+Option+fn+F2 | | Text screen for maintenance (log in as `imac`). Ctrl+Option+fn+F1 comes back |
 
 In the settings and other menus: ↑ ↓ (remote + −) move, ← → (remote ◀◀ ▶▶) change a value,
-Enter (remote centre or ▶❚❚) chooses, Esc (remote MENU) goes back.
+Enter (remote centre or ▶❚❚) chooses, Esc (remote MENU) goes back. In the iDisplay style, ← → choose
+an app in the dock and Enter opens it; the other keys work as above.
 
 ### Settings
 
@@ -334,6 +343,7 @@ play.
 - **Logs:** `/home/rescreen/.local/state/rescreen/`: `home.log` (the screen), `uxplay.log`,
   `moonlight.log`, `dvd.log`. ReScreen's setup, and every update since: `/var/log/rescreen-install.log`.
   Automatic updates: `/var/log/rescreen-update.log`. Fan control: `/var/log/rescreen-fans.log`.
+  The start-up screen following the style: `/var/log/rescreen-style.log`.
 
 ## Fans
 
@@ -365,11 +375,13 @@ version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md
 doesn't work, the logs above say what happened.
 
 Every change is also checked on a normal Linux PC:
-- `python3 -m unittest discover tests`: 100 tests. They cover the parsers, the settings file, the
-  pages and their keys, the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
-  picture is made to fill the screen, the updater and Check for updates, the fan control on a pretend iMac (its fan and
-  temperature files, including hot, unreadable and missing ones), and the whole screen program running in demo mode against a
-  stand-in for Tk, with keys pressed as someone at the iMac would.
+- `python3 -m unittest discover tests`: 133 tests. They cover the parsers, the settings file, the
+  pages and their keys (in both styles), the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
+  picture is made to fill the screen, the updater, Check for updates and scheduled updates, the fan control on a pretend
+  iMac (its fan and temperature files, including hot, unreadable and missing ones), Now Playing (UxPlay's song lines,
+  and play/pause reaching a pretend phone), About this iMac and the speed test, the start-up screen following the
+  style, and the whole screen program running in demo mode against a stand-in for Tk, with keys pressed as someone at
+  the iMac would.
 - `tools/preview.py` draws the real drawing code to an image; the pictures in `docs/images` come from it.
 - In a UEFI virtual machine, the ISO boots, starts the installer, asks only the expected questions,
   and pre-selects the free space, leaving the EFI and macOS partitions alone.
@@ -410,6 +422,9 @@ chromium --headless --no-pdf-header-footer --print-to-pdf=docs/ReScreen-User-Gui
 
 The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-Update-Guide.pdf`.
 
+The iDisplay style's start-up screen (`files/plymouth/idisplay/`) is drawn by the same code:
+`python3 tools/make_bootscreen.py`.
+
 ## Files
 
 | Path | What it is |
@@ -421,6 +436,11 @@ The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-U
 | `files/dvdplayer.py` | The full-screen DVD player (VLC), and the drive and disc checks |
 | `files/session.sh` | Starts the full-screen session (screen blanking, pointer hiding, window manager) |
 | `files/hotkeys.py` | The brightness keys, whatever is showing (a film, Moonlight, AirPlay) |
+| `files/desktop.py` | The iDisplay style: its desktop, dock, windows, icons and Now Playing, all drawn in code |
+| `files/nowplaying.py` | Music over AirPlay: the song from UxPlay's output, its cover, and play/pause/skip (DACP) |
+| `files/stats.py` | About this iMac (Statistics), and the internet speed test |
+| `files/style.py`, `files/rescreen-style.path`, `files/rescreen-style.service` | The start-up screen follows Settings → *Style* |
+| `files/plymouth/idisplay/` | The iDisplay start-up screen (a Plymouth theme) |
 | `files/kbdconfig` | The window manager's keyboard shortcuts: none, so every key reaches what's showing |
 | `files/bash_profile` | Starts the session when the display user logs in on the iMac's screen |
 | `files/rescreen.conf` | Settings template; becomes `/etc/rescreen.conf` |
@@ -433,6 +453,7 @@ The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-U
 | `CHANGELOG.md` | What changed in each version |
 | `tools/preview.py` | Draws any screen to an SVG image on any computer |
 | `tools/screenshots.py` | Makes the pictures in `docs/images` |
+| `tools/make_bootscreen.py` | Makes the iDisplay start-up screen's pictures |
 | `tests/` | Tests that don't need an iMac: `python3 -m unittest discover tests` |
 | `docs/ReScreen-User-Guide.pdf` | The user guide; `docs/guide.html` is its source |
 | `docs/ReScreen-Update-Guide.pdf` | How to update an iMac that already runs ReScreen; `docs/update.html` is its source |
