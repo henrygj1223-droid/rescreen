@@ -21,6 +21,7 @@ import configparser
 import datetime
 import json
 import os
+import queue
 import random
 import re
 import shlex
@@ -439,7 +440,10 @@ def moonlight_stream_cmd(cfg: configparser.ConfigParser, host: Host, width: int,
     cmd = MOONLIGHT + ["stream", host.address, m.get("app", "Desktop") or "Desktop",
                        "--display-mode", "fullscreen", "--resolution", f"{width}x{height}",
                        "--fps", m.get("fps", "60") or "60",
-                       "--absolute-mouse", "--capture-system-keys", "fullscreen"]
+                       # "never": Moonlight doesn't grab the whole keyboard, so the iMac's brightness
+                       # keys still work. Every other key still goes to the computer: the window
+                       # manager has no shortcuts of its own (files/kbdconfig).
+                       "--absolute-mouse", "--capture-system-keys", "never"]
     cmd.append("--no-audio-on-host" if m.getboolean("audio_on_imac") else "--audio-on-host")
     bitrate = m.get("bitrate_kbps", "").strip()
     if bitrate.isdigit():
@@ -1679,9 +1683,11 @@ class TextPage(Page):
     kind = "text"
 
     def __init__(self, title: str, lines: list[str], initial: str, done: Callable[[str], None],
-                 secret: bool = False, icon: str = "", max_len: int = 63, ok: str = "Save"):
+                 secret: bool = False, icon: str = "", max_len: int = 63, ok: str = "Save",
+                 chars: str = "", valid: Callable[[str], bool] | None = None):
         self.title, self.lines, self.text, self.done = title, lines, initial, done
         self.secret, self.icon, self.max_len, self.ok = secret, icon, max_len, ok
+        self.chars, self.valid = chars, valid      # chars: the only characters allowed ("" = any)
         self.reveal = False
 
     def panel(self, app: App) -> Panel:
@@ -1695,7 +1701,7 @@ class TextPage(Page):
         k, ch = event.keysym, getattr(event, "char", "") or ""
         if k in ("Return", "KP_Enter"):
             value = self.text if self.secret else self.text.strip()
-            if value:
+            if value and (self.valid is None or self.valid(value)):
                 app.close(self)
                 self.done(value)
         elif k in ("Escape", "XF86MenuKB"):
@@ -1704,7 +1710,7 @@ class TextPage(Page):
             self.text = self.text[:-1]
         elif k == "Tab" and self.secret:
             self.reveal = not self.reveal
-        elif ch and ch.isprintable() and len(self.text) < self.max_len:
+        elif ch and ch.isprintable() and len(self.text) < self.max_len and (not self.chars or ch in self.chars):
             self.text += ch
 
 
@@ -1807,6 +1813,8 @@ class SettingsPage(Page):
             self.sel = min(len(items) - 1, self.sel + 1)
         elif action == "back":
             app.close(self)
+        elif action == "select" and item == "pin":
+            app.airplay_code()
         elif action in ("left", "right") and item in CYCLING:
             app.change_setting(item, -1 if action == "left" else 1)
         elif action in ("select", "right"):
@@ -1874,6 +1882,49 @@ class SetupPage(Choice):
 
 
 # ---------------------------------------------------------------------------
+# On top of everything
+
+class Overlay:
+    """A small level indicator above whatever is showing: a film, Moonlight or an AirPlay picture.
+
+    The standby screen is underneath those, so its own toasts can't be seen then. This is a window
+    of its own that no window manager places (override-redirect), shown on top for a moment."""
+
+    def __init__(self, root, width: int, height: int, font: tuple[str, str]):
+        import tkinter as tk
+        self.root, self.font = root, font
+        self.w, self.h = int(width * 0.24), int(height * 0.075)
+        self.win = tk.Toplevel(root)
+        self.win.overrideredirect(True)
+        self.win.withdraw()
+        self.win.geometry(f"{self.w}x{self.h}+{(width - self.w) // 2}+{int(height * 0.84)}")
+        self.canvas = tk.Canvas(self.win, width=self.w, height=self.h, bg="#1c1c1e",
+                                highlightthickness=0, borderwidth=0)
+        self.canvas.pack()
+        self.job = None
+
+    def show(self, text: str, level: float) -> None:
+        c, w, h = self.canvas, self.w, self.h
+        c.delete("all")
+        pad = h * 0.32
+        c.create_text(pad, h / 2, text=text, anchor="w", fill="#ffffff",
+                      font=(self.font[0], -int(h * 0.3), self.font[1]))
+        x1, x2, bh = w * 0.46, w - pad, h * 0.14
+        c.create_rectangle(x1, h / 2 - bh / 2, x2, h / 2 + bh / 2, fill="#48484a", outline="")
+        c.create_rectangle(x1, h / 2 - bh / 2, x1 + (x2 - x1) * max(0.0, min(1.0, level)), h / 2 + bh / 2,
+                           fill="#ffffff", outline="")
+        self.win.deiconify()
+        self.win.lift()
+        if self.job is not None:
+            self.root.after_cancel(self.job)
+        self.job = self.root.after(1600, self.hide)
+
+    def hide(self) -> None:
+        self.job = None
+        self.win.withdraw()
+
+
+# ---------------------------------------------------------------------------
 # The full-screen app
 
 class App:
@@ -1916,7 +1967,8 @@ class App:
                 return ImageTk.PhotoImage(im, master=root)
         except ImportError:
             log("Pillow (python3-pil, python3-pil.imagetk) isn't installed: drawing a plain screen")
-        self.painter = Painter(self.canvas, self.W, self.H, font_table(available), measure, art, to_image)
+        self.fonts = font_table(available)
+        self.painter = Painter(self.canvas, self.W, self.H, self.fonts, measure, art, to_image)
 
         d = cfg["display"]
         self.sleep_after = max(0.0, d.getfloat("sleep_after_minutes", fallback=10.0)) * 60
@@ -1952,6 +2004,11 @@ class App:
         self.xdotool_ok = shutil.which("xdotool") is not None
         self.version = read_version()
         self.fans_read: tuple[float, str | None] = (-1e9, None)
+        self.overlay: Overlay | None = None
+        self.hotkeys: subprocess.Popen | None = None
+        self.hotkey_queue: queue.Queue[str] = queue.Queue()
+        if not demo:
+            self.start_hotkeys()
         self.airplay_since = 0.0                   # when the current AirPlay connection started
         self.airplay_noted = False                 # the window list was logged for this connection
         self.fill_tries: dict[int, int] = {}       # AirPlay windows not yet full screen: tries so far
@@ -2363,17 +2420,22 @@ class App:
             log("The disc was ejected" + (f" ({why})" if why else ""))
             return
         log(f"Couldn't eject the disc: {why}")
+        self.stuck_disc("home.log")
+
+    def stuck_disc(self, details: str) -> None:
         self.open(message("Couldn't eject the disc", [
             "The drive didn't let go of it. Wait a few seconds and press E again.",
             "If it stays in: restart the iMac and hold down the mouse or trackpad button as it starts. "
             "The disc comes out.",
-            "Details: ~/.local/state/rescreen/home.log"], icon="dvd"))
+            f"Details: ~/.local/state/rescreen/{details}"], icon="dvd"))
 
     def dvd_ended(self, rc: int | None, ran: float) -> None:
         if rc == dvdplayer.EXIT_DONE:
             self.dvd_done = True
         elif rc == dvdplayer.EXIT_EJECTED:
             pass
+        elif rc == dvdplayer.EXIT_STUCK:
+            self.stuck_disc("dvd.log")             # E during the film; the player tried every way
         elif rc == dvdplayer.EXIT_MUSIC_CD:
             self.open(message("That's a music CD", ["ReScreen plays DVD films."], icon="dvd"))
         elif rc == dvdplayer.EXIT_CANT_PLAY:
@@ -2466,6 +2528,32 @@ class App:
     def show_settings(self) -> None:
         self.open(SettingsPage())
 
+    def airplay_code(self) -> None:
+        """Settings -> AirPlay code: make one up, type your own, or turn it off."""
+        pin = self.cfg["airplay"].get("pin", "").strip()
+        current = pin if re.fullmatch(r"\d{4}", pin) else ""
+
+        def use(code: str) -> None:
+            self.close(page)
+            if self.save("airplay", "pin", code):
+                self.flash(f"AirPlay code {code}" if code else "AirPlay code off")
+
+        def type_one() -> None:
+            self.close(page)
+            self.open(TextPage("Type an AirPlay code", ["Any four digits. Devices type it the first time they connect."],
+                               current, use, icon="airplay", max_len=4, chars="0123456789",
+                               valid=lambda t: re.fullmatch(r"\d{4}", t) is not None))
+        choices: list[tuple[str, Callable | None]] = [
+            ("Make up a new code", lambda: use(f"{random.SystemRandom().randrange(10000):04d}")),
+            ("Type your own code\u2026", type_one)]
+        if current:
+            choices.append(("Turn the code off", lambda: use("")))
+        choices.append(("Cancel", None))
+        page = Choice("pin", "AirPlay code",
+                      [f"The code now: {current}." if current else "There's no code now: anyone nearby can connect.",
+                       "With a code, devices must type it the first time they connect."], choices, icon="airplay")
+        self.open(page)
+
     def rename(self, then: Callable[[], None] | None = None) -> None:
         def done(name: str) -> None:
             if self.save("display", "name", name[:63]) and then:
@@ -2557,17 +2645,75 @@ class App:
     def flash(self, text: str, seconds: float = 2.5, level: float | None = None) -> None:
         self.toast, self.toast_level, self.toast_until = text, level, time.monotonic() + seconds
 
-    def brightness(self, sign: str) -> None:
+    def brightness(self, sign: str) -> float | None:
+        """One step brighter (+) or darker (-). Returns the new level, 0 to 1, if it worked."""
         if self.demo:
             self.flash("Brightness", level=0.7)
-            return
+            return 0.7
         rc, _ = sh(["brightnessctl", "-q", "set", f"10%{sign}"])
         rc2, out = sh(["brightnessctl", "-m"])
         pct = parse_brightness(out) if rc == 0 and rc2 == 0 else ""
         if pct.endswith("%") and pct[:-1].isdigit():
             self.flash("Brightness", level=int(pct[:-1]) / 100)
-        else:
-            self.flash("Brightness can't be changed on this iMac")
+            return int(pct[:-1]) / 100
+        self.flash("Brightness can't be changed on this iMac")
+        return None
+
+    # -- the brightness keys, whatever is showing (hotkeys.py) ----------------
+
+    def start_hotkeys(self) -> None:
+        try:
+            self.hotkeys = subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "hotkeys.py")],
+                                            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+        except OSError as e:
+            log(f"Brightness keys: couldn't start hotkeys.py: {e}")
+            return
+        out = self.hotkeys.stdout
+
+        def read() -> None:
+            for line in out:
+                self.hotkey_queue.put(line.strip())
+            self.hotkey_queue.put("ended")
+        threading.Thread(target=read, daemon=True).start()
+        self.root.after(100, self.poll_hotkeys)
+
+    def poll_hotkeys(self) -> None:
+        while True:
+            try:
+                what = self.hotkey_queue.get_nowait()
+            except queue.Empty:
+                break
+            if what in ("brightness+", "brightness-"):
+                self.hotkey(what)
+            elif what == "ready":
+                log("Brightness keys: they work whatever is showing")
+            elif what == "ended":
+                log("Brightness keys: hotkeys.py stopped; they work on the standby screen only")
+                return
+        self.root.after(100, self.poll_hotkeys)
+
+    def hotkey(self, what: str) -> None:
+        was_blank = self.blanked
+        self.activity()
+        if was_blank:
+            self.redraw()
+            return                      # the first key only wakes the screen
+        level = self.brightness(what[-1])
+        if level is not None and self.showing_something():
+            self.show_overlay("Brightness", level)
+        self.redraw()
+
+    def showing_something(self) -> bool:
+        """Is a film, Moonlight or an AirPlay picture covering the standby screen?"""
+        return self.session_alive() or self.airplay_live
+
+    def show_overlay(self, text: str, level: float) -> None:
+        try:
+            if self.overlay is None:
+                self.overlay = Overlay(self.root, self.W, self.H, self.fonts["medium"])
+            self.overlay.show(text, level)
+        except Exception as e:  # noqa: BLE001  (an indicator isn't worth stopping for)
+            log(f"Couldn't show the {text.lower()} indicator: {e}")
 
     def volume(self, step: str) -> None:
         if self.demo:
@@ -2709,6 +2855,8 @@ class App:
         if self.session is not None:
             self.session.stop()
         self.uxplay.stop()
+        if self.hotkeys is not None and self.hotkeys.poll() is None:
+            self.hotkeys.terminate()
 
     def quit(self) -> None:
         self.shutdown_children()

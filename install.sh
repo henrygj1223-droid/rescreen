@@ -208,6 +208,8 @@ KIOSK_HOME="$(getent passwd "$KIOSK_USER" | cut -d: -f6)"
 install -d -m 0755 "$LIB"
 install -m 0755 "$FILES/home.py" "$LIB/home.py"
 install -m 0755 "$FILES/dvdplayer.py" "$LIB/dvdplayer.py"
+install -m 0755 "$FILES/hotkeys.py" "$LIB/hotkeys.py"
+install -m 0644 "$FILES/kbdconfig" "$LIB/kbdconfig"
 install -m 0755 "$FILES/session.sh" "$LIB/session.sh"
 install -m 0755 "$FILES/firstboot.sh" "$LIB/firstboot.sh"
 install -m 0644 "$FILES/rescreen-firstboot.service" /etc/systemd/system/rescreen-firstboot.service

@@ -1,5 +1,24 @@
 # Changes
 
+## 2.5 (10 December 2026)
+
+From the second bug list.
+- **Ejecting checks that the disc came out** ("When I press the keys, it just says ejecting on the
+  screen, but the disc does not pop out", 9 December 2026). Before, a drive that answered yes to the
+  eject request was believed. Now ReScreen unlocks the drive, asks it, then watches for up to 4
+  seconds for the disc to leave. If it's still in, it sends the drive's own SCSI eject (`eject -s`),
+  then plain `eject`, checking after each. If nothing works, the screen says so, also when
+  <kbd>E</kbd> was pressed during a film (the DVD player now exits with code 5 then). Every attempt
+  is in `home.log` or `dvd.log`.
+- **Type your own AirPlay code** (9 December 2026). Settings → *AirPlay code*, <kbd>Enter</kbd>:
+  *Make up a new code*, *Type your own code…* (four digits), or *Turn the code off*. ← → still
+  switch it on and off.
+- **The brightness keys work during a DVD, Moonlight and AirPlay** ("Make it easier to adjust the
+  brightness", 10 December 2026), with a level bar on top of the picture. `hotkeys.py` takes the two
+  keys for the whole screen. Moonlight no longer grabs the whole keyboard (`--capture-system-keys
+  never`), so they reach it there too, and the window manager now has no keyboard shortcuts of its
+  own (its defaults closed the window on <kbd>Alt</kbd>+<kbd>C</kbd>).
+
 ## 2.4 (9 December 2026)
 
 **New: Settings → Check for updates.** It asks GitHub for the newest release. If there's a newer one,

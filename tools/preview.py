@@ -276,7 +276,8 @@ class FakeApp:
         pass
 
 
-SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "update", "setup", "setup-name", "setup-network",
+SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "update", "airplay-code",
+           "airplay-code-type", "setup", "setup-name", "setup-network",
            "setup-done", "wifi", "password", "power", "pair", "message"]
 
 
@@ -314,6 +315,16 @@ def page_for(screen: str, app: FakeApp):
                             ["The disc may be scratched or dirty, or not a DVD film.",
                              "A DVD from another region of the world may not play in this drive.",
                              "Details: ~/.local/state/rescreen/dvd.log"], icon="dvd")
+    if screen in ("airplay-code", "airplay-code-type"):
+        app.cfg["airplay"]["pin"] = "4321"
+        shown = []
+        app.open, app.close = shown.append, lambda page: None
+        home.App.airplay_code(app)                                   # the real screen
+        if screen == "airplay-code":
+            return shown[-1]
+        shown[-1].choices[1][1]()                                    # Type your own code...
+        shown[-1].text = "24"
+        return shown[-1]
     if screen == "update":
         app.pages = []
         app.version = "2.3"

@@ -136,7 +136,9 @@ class AppTest(unittest.TestCase):
         try:
             self.press("XF86MenuKB")                           # Apple Remote MENU opens settings
             self.assertEqual(self.title(), "Settings")
-            self.press("Down", "Down", "Return")               # AirPlay code: on
+            self.press("Down", "Down", "Return")               # AirPlay code
+            self.assertEqual(self.title(), "AirPlay code")
+            self.press("Return")                               # Make up a new code
             pin = self.app.cfg["airplay"]["pin"]
             self.assertRegex(pin, r"^\d{4}$")
             self.assertEqual(home.load_config(home.CONF_PATH)["airplay"]["pin"], pin)
@@ -148,6 +150,36 @@ class AppTest(unittest.TestCase):
             self.assertEqual(self.app.pages, [])
         finally:
             self.app.demo = True
+
+    def test_type_your_own_airplay_code(self):
+        self.app.pages.clear()
+        self.press("s", "Down", "Down", "Return")              # Settings -> AirPlay code
+        self.press("Down", "Return")                           # Type your own code...
+        self.assertEqual(self.title(), "Type an AirPlay code")
+        self.press(*"2468", "Return")
+        self.assertEqual(self.app.cfg["airplay"]["pin"], "2468")
+        self.assertTrue(self.app.uxplay_restart)               # UxPlay restarts with the new code
+        self.assertEqual(self.title(), "Settings")
+        self.press("Return")                                   # and it can be turned off again
+        self.assertIn("The code now: 2468.", self.app.pages[-1].panel(self.app).lines)
+        self.press("Down", "Down", "Return")                   # Turn the code off
+        self.assertEqual(self.app.cfg["airplay"]["pin"], "")
+
+    def test_brightness_keys_over_a_picture(self):
+        shown = []
+        self.app.show_overlay = lambda text, level: shown.append((text, level))
+        self.app.hotkey_queue.put("brightness+")
+        self.app.poll_hotkeys()
+        self.assertEqual(shown, [])                            # standby screen: its own toast shows it
+        self.assertIn("Brightness", self.app.toast)
+        self.app.airplay_live = True                           # an AirPlay picture covers it
+        self.app.hotkey_queue.put("brightness-")
+        self.app.poll_hotkeys()
+        self.assertEqual(shown, [("Brightness", 0.7)])         # so the indicator goes on top
+        waiting = len(self.app.root.after_calls)
+        self.app.hotkey_queue.put("ended")                     # hotkeys.py stopped: stop listening
+        self.app.poll_hotkeys()
+        self.assertEqual(len(self.app.root.after_calls), waiting)
 
     def test_wifi_from_settings(self):
         self.app.pages.clear()
@@ -272,6 +304,18 @@ class AppTest(unittest.TestCase):
         self.app.dvd_ended(3, 5)
         self.assertEqual(self.title(), "Couldn't play this disc")
         self.press("Return")
+        self.assertEqual(self.app.pages, [])
+
+    def test_disc_stuck_after_e_in_a_film(self):
+        self.app.pages.clear()
+        self.app.dvd_ended(home.dvdplayer.EXIT_STUCK, 30)
+        self.assertEqual(self.title(), "Couldn't eject the disc")
+        self.assertIn("dvd.log", " ".join(self.app.pages[-1].panel(self.app).lines))
+        self.app.pages.clear()
+        self.app.ejected((False, "eject -s: the disc stayed in"))      # E on the standby screen
+        self.assertEqual(self.title(), "Couldn't eject the disc")
+        self.app.pages.clear()
+        self.app.ejected((True, "with eject -s"))
         self.assertEqual(self.app.pages, [])
 
     @unittest.skipUnless(HAVE_PIL, "needs Pillow")

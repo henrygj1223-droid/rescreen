@@ -30,6 +30,7 @@ must import without VLC or Tk installed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import os
@@ -45,13 +46,15 @@ from pathlib import Path
 # Drives and discs (Linux <linux/cdrom.h>)
 
 CDROMEJECT = 0x5309
+CDROM_LOCKDOOR = 0x5329
 CDROM_DRIVE_STATUS = 0x5326
 CDROM_DISC_STATUS = 0x5327
 CDSL_CURRENT = 0x7FFFFFFF
 CDS_NO_INFO, CDS_NO_DISC, CDS_TRAY_OPEN, CDS_DRIVE_NOT_READY, CDS_DISC_OK = 0, 1, 2, 3, 4
 CDS_AUDIO, CDS_MIXED = 100, 105
 
-EXIT_DONE, EXIT_ERROR, EXIT_EJECTED, EXIT_CANT_PLAY, EXIT_MUSIC_CD = 0, 1, 2, 3, 4
+EXIT_DONE, EXIT_ERROR, EXIT_EJECTED, EXIT_CANT_PLAY, EXIT_MUSIC_CD, EXIT_STUCK = 0, 1, 2, 3, 4, 5
+# EXIT_STUCK: E was pressed during the film, but the disc didn't come out
 
 
 @dataclass(frozen=True)
@@ -150,26 +153,69 @@ def disc_label(device: str) -> str:
     return pretty_label(r.stdout.strip()) if r.returncode == 0 else ""
 
 
-def eject(device: str, tries: int = 8, wait: float = 0.5, sleep=time.sleep) -> tuple[bool, str]:
-    """Eject the disc. Returns (ejected, what went wrong).
+def drive_status(device: str) -> int | None:
+    """The drive's CDS_ state, or None if it can't be asked."""
+    try:
+        fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        return fcntl.ioctl(fd, CDROM_DRIVE_STATUS, CDSL_CURRENT)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def came_out(device: str, seconds: float = 4.0, sleep=time.sleep, status=drive_status) -> bool | None:
+    """After an eject: True once the drive has no disc (or an open tray), False if the disc is
+    still in after `seconds`, None if the drive can't say."""
+    steps = int(seconds / 0.5)
+    for i in range(steps + 1):
+        s = status(device)
+        if s is None:
+            return None
+        if s in (CDS_NO_DISC, CDS_TRAY_OPEN):
+            return True
+        if i < steps:
+            sleep(0.5)
+    return False
+
+
+def eject(device: str, tries: int = 8, wait: float = 0.5, sleep=time.sleep,
+          status=drive_status) -> tuple[bool, str]:
+    """Eject the disc. Returns (ejected, how, or what went wrong).
 
     The kernel refuses (EBUSY) while another program still has the drive open, for
     example a DVD player that is closing, so that is retried for a few seconds.
-    Then util-linux's eject, which also tries the drive's own SCSI commands."""
-    problems = []
+
+    A drive can also accept the command and keep the disc, so each way is checked: the
+    disc must really be out. If it isn't, util-linux's eject sends the drive's own SCSI
+    commands (eject -s), then tries every way it knows (plain eject)."""
+    problems: list[str] = []
+    asked = False
     for attempt in range(tries):
         try:
             fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
         except OSError as e:
             problems.append(f"open: {e.strerror}")
             break
+        err = None
         try:
+            with contextlib.suppress(OSError):
+                fcntl.ioctl(fd, CDROM_LOCKDOOR, 0)          # unlocked, in case a player locked it
             fcntl.ioctl(fd, CDROMEJECT, 0)
-            return True, f"after {attempt} retries" if attempt else ""
+            asked = True
         except OSError as e:
             err = e
         finally:
             os.close(fd)
+        if asked:
+            out = came_out(device, sleep=sleep, status=status)
+            if out is not False:
+                return True, f"after {attempt} retries" if attempt else ""
+            problems.append("CDROMEJECT: the drive said yes, but the disc stayed in")
+            break
         if err.errno != errno.EBUSY:
             problems.append(f"CDROMEJECT: {err.strerror}")
             break
@@ -177,14 +223,19 @@ def eject(device: str, tries: int = 8, wait: float = 0.5, sleep=time.sleep) -> t
             problems.append("CDROMEJECT: the drive stayed busy")
         else:
             sleep(wait)
-    try:
-        r = subprocess.run(["eject", device], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError) as e:
-        problems.append(f"eject: {e}")
-    else:
-        if r.returncode == 0:
-            return True, "with the eject command"
-        problems.append("eject: " + ((r.stderr or r.stdout).strip() or f"exit {r.returncode}"))
+    for cmd in (["eject", "-s", device], ["eject", device]):
+        name = " ".join(cmd[:-1])
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as e:
+            problems.append(f"{name}: {e}")
+            continue
+        if r.returncode != 0:
+            problems.append(f"{name}: " + ((r.stderr or r.stdout).strip() or f"exit {r.returncode}"))
+            continue
+        if came_out(device, sleep=sleep, status=status) is not False:
+            return True, f"with {name}"
+        problems.append(f"{name}: the disc stayed in")
     return False, "; ".join(problems)
 
 
@@ -459,6 +510,8 @@ class Player:
         if eject_disc:
             ok, why = eject(self.device)
             log("ejected" + (f" ({why})" if why else "") if ok else f"couldn't eject: {why}")
+            if not ok:
+                self.code = EXIT_STUCK
         self.root.destroy()
 
 

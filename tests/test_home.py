@@ -409,7 +409,7 @@ class FakeApp:
 
     def __getattr__(self, name):
         if name in ("change_setting", "rename", "open_wifi", "finish_setup", "join_wifi", "cancel_pairing",
-                    "check_for_updates"):
+                    "check_for_updates", "airplay_code"):
             return lambda *a, **k: self.calls.append((name, a))
         raise AttributeError(name)
 
@@ -436,8 +436,8 @@ class Pages(unittest.TestCase):
     def test_settings(self):
         app, page = FakeApp(), home.SettingsPage()
         app.open(page)
-        self.press(app, page, "Down", "Down", "Return")              # AirPlay code
-        self.assertEqual(app.calls[-1], ("change_setting", ("pin", 1)))
+        self.press(app, page, "Down", "Down", "Return")              # AirPlay code: its own page
+        self.assertEqual(app.calls[-1], ("airplay_code", ()))
         self.press(app, page, "XF86AudioLowerVolume", "XF86AudioLowerVolume", "XF86Back")   # remote: sleep, left
         self.assertEqual(app.calls[-1], ("change_setting", ("sleep", -1)))
         self.press(app, page, "Up", "Up", "Up", "Up", "Up", "Return")
@@ -483,6 +483,26 @@ class Pages(unittest.TestCase):
         self.assertEqual(secret.panel(app).entry, "••")
         self.press(app, secret, ("Tab",))
         self.assertEqual(secret.panel(app).entry, "xy")
+
+    def test_digits_only(self):
+        app, got = FakeApp(), []
+        page = home.TextPage("Code", [], "", got.append, max_len=4, chars="0123456789",
+                             valid=lambda t: len(t) == 4)
+        app.open(page)
+        self.press(app, page, ("1", "1"), ("a", "a"), ("2", "2"), ("Return",))
+        self.assertEqual(page.text, "12")                            # letters don't go in
+        self.assertEqual(got, [])                                    # two digits: not yet
+        self.press(app, page, ("3", "3"), ("4", "4"), ("5", "5"), ("Return",))
+        self.assertEqual(got, ["1234"])                              # four at most
+
+    def test_airplay_code_row(self):
+        app, page = FakeApp(), home.SettingsPage()
+        app.open(page)
+        page.sel = [i for i, _ in page.items(app)].index("pin")
+        self.press(app, page, "Return")
+        self.assertEqual(app.calls, [("airplay_code", ())])          # Enter: the code's own page
+        self.press(app, page, "Right")
+        self.assertEqual(app.calls[-1], ("change_setting", ("pin", 1)))   # right: on/off, as before
 
     def test_choice_and_shortcuts(self):
         app, hits = FakeApp(), []
@@ -579,12 +599,16 @@ class Drawing(unittest.TestCase):
 class Eject(unittest.TestCase):
     """dvdplayer.eject against a pretend drive."""
 
-    def run_eject(self, ioctl_errors, eject_rc=0, eject_err=""):
+    def run_eject(self, ioctl_errors, eject_rc=0, eject_err="", disc_in=None):
+        """disc_in(calls) says whether the disc is still in; by default it comes out once asked."""
         import errno as e
-        calls = {"ioctl": 0, "eject": [], "slept": 0}
+        calls = {"ioctl": 0, "eject": [], "slept": 0, "unlocked": 0}
         errors = list(ioctl_errors)
 
         def fake_ioctl(fd, req, arg):
+            if req == dvdplayer.CDROM_LOCKDOOR:
+                calls["unlocked"] += 1
+                return 0
             calls["ioctl"] += 1
             if errors:
                 code = errors.pop(0)
@@ -595,13 +619,18 @@ class Eject(unittest.TestCase):
             calls["eject"].append(cmd)
             return SimpleNamespace(returncode=eject_rc, stdout="", stderr=eject_err)
 
+        def status(device):
+            still = disc_in(calls) if disc_in else False
+            return dvdplayer.CDS_DISC_OK if still else dvdplayer.CDS_TRAY_OPEN
+
         saved = (dvdplayer.os.open, dvdplayer.os.close, dvdplayer.fcntl.ioctl, dvdplayer.subprocess.run)
         dvdplayer.os.open = lambda path, flags: 99
         dvdplayer.os.close = lambda fd: None
         dvdplayer.fcntl.ioctl = fake_ioctl
         dvdplayer.subprocess.run = fake_run
         try:
-            result = dvdplayer.eject("/dev/sr0", tries=4, sleep=lambda s: calls.__setitem__("slept", calls["slept"] + 1))
+            result = dvdplayer.eject("/dev/sr0", tries=4, status=status,
+                                     sleep=lambda s: calls.__setitem__("slept", calls["slept"] + 1))
         finally:
             dvdplayer.os.open, dvdplayer.os.close, dvdplayer.fcntl.ioctl, dvdplayer.subprocess.run = saved
         return result, calls
@@ -610,6 +639,7 @@ class Eject(unittest.TestCase):
         (ok, why), calls = self.run_eject([0])
         self.assertTrue(ok)
         self.assertEqual(calls["ioctl"], 1)
+        self.assertEqual(calls["unlocked"], 1)                    # unlocked first
         self.assertEqual(calls["eject"], [])
 
     def test_waits_while_the_drive_is_busy(self):
@@ -623,12 +653,32 @@ class Eject(unittest.TestCase):
         import errno as e
         (ok, why), calls = self.run_eject([e.EIO])
         self.assertTrue(ok)
-        self.assertEqual(calls["eject"], [["eject", "/dev/sr0"]])
+        self.assertEqual(calls["eject"], [["eject", "-s", "/dev/sr0"]])
         (ok, why), calls = self.run_eject([e.EBUSY] * 4, eject_rc=1, eject_err="eject: unable to eject")
         self.assertFalse(ok)
         self.assertEqual(calls["ioctl"], 4)
         self.assertIn("stayed busy", why)
         self.assertIn("unable to eject", why)
+
+    def test_a_drive_that_says_yes_but_keeps_the_disc(self):
+        # the eject ioctl "works" but the disc stays in; the drive's SCSI eject gets it out
+        (ok, why), calls = self.run_eject([0], disc_in=lambda c: not c["eject"])
+        self.assertTrue(ok)
+        self.assertEqual(why, "with eject -s")
+        self.assertEqual(calls["eject"], [["eject", "-s", "/dev/sr0"]])
+        # nothing gets it out: say so, with every way tried
+        (ok, why), calls = self.run_eject([0], disc_in=lambda c: True)
+        self.assertFalse(ok)
+        self.assertEqual(calls["eject"], [["eject", "-s", "/dev/sr0"], ["eject", "/dev/sr0"]])
+        self.assertIn("the drive said yes, but the disc stayed in", why)
+        self.assertIn("eject -s: the disc stayed in", why)
+
+    def test_came_out(self):
+        states = iter([dvdplayer.CDS_DRIVE_NOT_READY, dvdplayer.CDS_DISC_OK, dvdplayer.CDS_NO_DISC])
+        self.assertTrue(dvdplayer.came_out("/dev/sr0", sleep=lambda s: None, status=lambda d: next(states)))
+        self.assertFalse(dvdplayer.came_out("/dev/sr0", seconds=1, sleep=lambda s: None,
+                                            status=lambda d: dvdplayer.CDS_DISC_OK))
+        self.assertIsNone(dvdplayer.came_out("/dev/sr0", sleep=lambda s: None, status=lambda d: None))
 
 
 class Drives(unittest.TestCase):

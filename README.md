@@ -278,7 +278,7 @@ fork) does this on Windows, BetterDisplay on a Mac.
 | M | | The full Moonlight app, to add a computer by its address |
 | D | ▶❚❚ | Play the DVD in the drive |
 | E or ⏏ | | Eject the disc |
-| ↑ ↓ or the brightness keys | | Screen brightness |
+| ↑ ↓ or the brightness keys | | Screen brightness (the brightness keys work during a film, Moonlight or AirPlay too) |
 | Volume keys | + − | Volume |
 | P | | Power menu: turn off, restart, restart into macOS |
 | Ctrl+Option+fn+F2 | | Text screen for maintenance (log in as `imac`). Ctrl+Option+fn+F1 comes back |
@@ -420,6 +420,8 @@ The update guide is `docs/update.html`, printed the same way to `docs/ReScreen-U
 | `files/home.py` | The screen: standby, setup assistant, settings, Wi-Fi, power menu; starts AirPlay, Moonlight and DVDs |
 | `files/dvdplayer.py` | The full-screen DVD player (VLC), and the drive and disc checks |
 | `files/session.sh` | Starts the full-screen session (screen blanking, pointer hiding, window manager) |
+| `files/hotkeys.py` | The brightness keys, whatever is showing (a film, Moonlight, AirPlay) |
+| `files/kbdconfig` | The window manager's keyboard shortcuts: none, so every key reaches what's showing |
 | `files/bash_profile` | Starts the session when the display user logs in on the iMac's screen |
 | `files/rescreen.conf` | Settings template; becomes `/etc/rescreen.conf` |
 | `files/grub-macos` | Boot menu entry for macOS High Sierra |
