@@ -15,6 +15,14 @@ drive) and sets the hard drive fan from it:
 - At 58 °C for the drive, 92 °C for the processor or 86 °C for the graphics chip, the fan goes back
   to the SMC's own control. ReScreen takes it again once that has cooled by 5 °C.
 
+When the drive doesn't report its temperature but every disk is solid-state (an SSD, which hardly
+warms up), the fan follows the processor and graphics chip instead. A spinning disk without a
+thermometer leaves the fan to the SMC.
+
+If the iMac's fan driver (applesmc) or the drive's thermometer (drivetemp) isn't there a minute after
+startup, this service asks the kernel to load it, notes what the kernel said in the log, and looks
+again every 30 seconds: it never gives up while the computer is an Apple one.
+
 The fan also goes back to the SMC when a temperature can't be read any more, when the Fans setting
 is "The iMac's own", and whenever this service stops: on its own, through systemd's
 `ExecStopPost=fans.py --release` (which runs after a crash too), and through systemd's watchdog if
@@ -22,7 +30,8 @@ it ever hangs. The processor and DVD drive fans always stay under the SMC's own 
 sensors work, and the SMC keeps them slow while the iMac is cool.
 
 Every 30 minutes the log (/var/log/rescreen-fans.log) notes the temperatures and all fans' speeds.
-`fans.py --status` shows them now.
+`fans.py --status` shows them now. /run/rescreen-fans.status says what the service is doing, for
+Settings -> Fan speeds.
 """
 
 from __future__ import annotations
@@ -30,10 +39,12 @@ from __future__ import annotations
 import argparse
 import configparser
 import contextlib
+import json
 import os
 import re
 import signal
 import socket
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -44,10 +55,14 @@ HWMON = Path("/sys/class/hwmon")
 CONF = Path(os.environ.get("RESCREEN_CONF", "/etc/rescreen.conf"))
 LOG = Path("/var/log/rescreen-fans.log")
 LOG_MAX = 512 * 1024
+STATUS = Path("/run/rescreen-fans.status")
+DMI = Path("/sys/class/dmi/id")
+BLOCK = Path("/sys/block")
 
 CHECK_SECONDS = 3
 SUMMARY_SECONDS = 30 * 60
 WAIT_SECONDS = 60           # at startup, for the drivers to appear
+RETRY_SECONDS = 30          # after that, how often it looks again for what's missing
 
 # °C: (quiet up to, full speed at, back to the SMC at), for each kind of temperature.
 LIMITS = {"drive": (45, 55, 58), "cpu": (75, 88, 92), "gpu": (72, 82, 86)}
@@ -83,6 +98,73 @@ def notify(state: str) -> None:
     with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
         s.connect(addr)
         s.sendall(state.encode())
+
+
+def set_status(state: str, why: str = "", rpm: int | None = None) -> None:
+    """What the service is doing, for the settings page (which can't read the log):
+    quiet (ReScreen steers the fan), imac (the iMac's own control), waiting, stopped or none."""
+    with contextlib.suppress(OSError):
+        STATUS.write_text(json.dumps({"state": state, "why": why, "rpm": rpm, "time": int(time.time())}) + "\n")
+
+
+def read_status(path: Path | None = None) -> dict | None:
+    try:
+        data = json.loads((path or STATUS).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def describe_status(st: dict | None) -> str:
+    """The service's status in words, for the settings page."""
+    if st is None:
+        return "The fan service isn't running, so the iMac runs its fans by itself."
+    state, why, rpm = st.get("state"), st.get("why", ""), st.get("rpm")
+    if state == "quiet":
+        return f"ReScreen is keeping the hard drive fan quiet ({rpm} rpm)."
+    if state == "waiting":
+        return f"The iMac runs its fans by itself for now: {why}. ReScreen looks again every 30 seconds."
+    if state == "imac":
+        return f"The iMac runs its fans by itself, because {why}."
+    if state == "none":
+        return "This computer has no Apple fan controller."
+    return "The fan service is stopped, so the iMac runs its fans by itself."
+
+
+def is_apple(dmi: Path = DMI) -> bool:
+    """An Apple computer (so it has an SMC, even while its driver isn't loaded)."""
+    words = " ".join(read_text(dmi / f) or "" for f in ("sys_vendor", "board_vendor", "product_name")).lower()
+    return "apple" in words or re.search(r"\b(imac|macmini|macbook|macpro)", words) is not None
+
+
+def solid_state(block: Path = BLOCK) -> bool:
+    """Every built-in disk is solid-state: no spinning disk for the hard drive fan to cool."""
+    spins = []
+    with contextlib.suppress(OSError):
+        for d in sorted(block.iterdir()):
+            if d.name.startswith("nvme"):
+                spins.append(0)
+            elif re.fullmatch(r"(sd|hd|vd)[a-z]+", d.name) and read_int(d / "removable") != 1:
+                spins.append(read_int(d / "queue" / "rotational"))
+    return bool(spins) and all(s == 0 for s in spins)
+
+
+def load_driver(name: str) -> str:
+    """Ask the kernel to load a driver. Returns "" or what went wrong."""
+    try:
+        r = subprocess.run(["modprobe", name], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return str(e)
+    return "" if r.returncode == 0 else (r.stderr.strip() or f"exit {r.returncode}")
+
+
+def kernel_says(word: str) -> list[str]:
+    """The kernel's last few messages about `word`, for the log."""
+    try:
+        r = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [ln.strip() for ln in r.stdout.splitlines() if word in ln.lower()][-8:]
 
 
 def read_text(path: Path) -> str | None:
@@ -288,7 +370,7 @@ def describe_temps(temps: dict[str, float]) -> str:
 def status(smc: Path | None, hwmon: Path = HWMON, sensors: bool = True) -> str:
     lines = [f"Temperatures: {describe_temps(read_temps(hwmon)) or 'none found'}"]
     if smc is None:
-        return "\n".join(lines + ["No Apple fan controller (applesmc) on this computer."])
+        return "\n".join(lines + ["No Apple fan controller (applesmc) found."])
     for f in find_fans(smc):
         who = "ReScreen" if read_int(f.file(smc, "manual")) else "the iMac"
         lines.append(f"Fan {f.n} ({f.label}): {read_int(f.file(smc, 'input'))} rpm, "
@@ -302,55 +384,118 @@ def status(smc: Path | None, hwmon: Path = HWMON, sensors: bool = True) -> str:
 # ---------------------------------------------------------------------------
 # The service
 
-def run(smc_path: Path = SMC, hwmon: Path = HWMON, conf: Path = CONF, *, sleep=time.sleep,
-        clock=time.monotonic, checks: int | None = None) -> int:
-    """Watch and steer until stopped. `checks` limits the loop, for tests."""
-    notify("READY=1")       # now: a service of Type=notify that ends before saying so counts as failed
-    deadline = clock() + WAIT_SECONDS
-    while True:
-        smc, temps = find_smc(smc_path, hwmon), read_temps(hwmon)
-        if (smc is not None and "drive" in temps) or clock() >= deadline:
-            break
-        notify("WATCHDOG=1")
-        sleep(2)
+def readiness(smc: Path | None, temps: dict[str, float], block: Path) -> tuple[Fan | None, str, bool]:
+    """(the hard drive fan ReScreen can steer, a note, whether the problem is for good).
+    The fan is None when it can't be steered yet; then the note says why."""
     if smc is None:
-        log("No Apple fan controller (applesmc) found, so there's nothing to do.")
-        return 0
-    release_all(smc)
-    fans = find_fans(smc)
-    log("Fans: " + "; ".join(f"{f.n} {f.label} {f.min}-{f.max} rpm" for f in fans))
-    log(f"Temperatures: {describe_temps(temps) or 'none found'}")
-    sensors = smc_temps(smc)
-    if sensors:
-        log("SMC sensors: " + ", ".join(f"{k} {v:.0f}" for k, v in sensors))
-    fan = next((f for f in fans if f.kind == "hdd"), None)
+        return None, "the iMac's fan controller (applesmc) isn't there", False
+    fan = next((f for f in find_fans(smc) if f.kind == "hdd"), None)
     if fan is None:
-        log("There's no hard drive fan, so the iMac keeps control of all its fans.")
-        return 0
+        return None, "there's no hard drive fan", True
     if not (fan.min and fan.max and 0 < fan.min < fan.max <= 10000):
-        log(f"The hard drive fan's speed range ({fan.min}-{fan.max}) looks wrong, so the iMac keeps control.")
-        return 0
-    if "drive" not in temps:
-        log("The drive doesn't report its temperature, so the iMac keeps control of its fan.")
-        return 0
+        return None, f"the hard drive fan's speed range ({fan.min}-{fan.max}) looks wrong", True
+    if "drive" in temps:
+        return fan, "", False
+    if temps and solid_state(block):
+        return fan, ("the drive doesn't report its temperature, but it's solid-state, so the fan follows the "
+                     "processor and graphics chip"), False
+    return None, "the drive doesn't report its temperature", False
 
-    ctl = Controller(fan.min, fan.max, set(temps))
-    writer = FanWriter(smc, fan)
+
+def run(smc_path: Path = SMC, hwmon: Path = HWMON, conf: Path = CONF, *, sleep=time.sleep,
+        clock=time.monotonic, checks: int | None = None, dmi: Path = DMI, block: Path = BLOCK,
+        load=load_driver, kernel=kernel_says) -> int:
+    """Watch and steer until stopped. `checks` limits the loop, for tests: each check of the
+    temperatures counts, and so does each look for a missing driver or thermometer."""
+    notify("READY=1")       # now: a service of Type=notify that ends before saying so counts as failed
+    start = clock()
+    smc: Path | None = None
+    ctl: Controller | None = None
+    writer: FanWriter | None = None
+    tried: set[str] = set()                 # drivers already asked for
+    waiting, shown = "", False              # what it's waiting for (logged once); the hardware logged
     owner, last_why, next_summary, n = None, "", clock(), 0
     try:
         while checks is None or n < checks:
             n += 1
+            if ctl is None:
+                # Find the fan controller, the hard drive fan and the drive's thermometer.
+                smc, temps = find_smc(smc_path, hwmon), read_temps(hwmon)
+                if smc is None and not is_apple(dmi):
+                    log("No Apple fan controller (applesmc) found, and this isn't an Apple computer, "
+                        "so there's nothing to do.")
+                    set_status("none")
+                    return 0
+                fan, note, for_good = readiness(smc, temps, block)
+                early = clock() - start < WAIT_SECONDS
+                if fan is not None and (not note or not early):
+                    if not shown:
+                        log("Fans: " + "; ".join(f"{f.n} {f.label} {f.min}-{f.max} rpm" for f in find_fans(smc)))
+                        log(f"Temperatures: {describe_temps(temps) or 'none found'}")
+                        sensors = smc_temps(smc)
+                        if sensors:
+                            log("SMC sensors: " + ", ".join(f"{k} {v:.0f}" for k, v in sensors))
+                        shown = True
+                    if note:
+                        log(note[0].upper() + note[1:] + ".")
+                    release_all(smc)
+                    ctl, writer = Controller(fan.min, fan.max, set(temps)), FanWriter(smc, fan)
+                    owner = None
+                elif for_good:
+                    log(f"The iMac keeps control of all its fans, because {note}.")
+                    set_status("imac", note)
+                    return 0
+                else:
+                    if not early:
+                        want = "applesmc" if smc is None else "drivetemp"
+                        if want not in tried:
+                            tried.add(want)
+                            why = load(want)
+                            log(f"Asked the kernel to load the {want} driver: " + (why or "done") + ".")
+                            for line in kernel(want[:8]):
+                                log("  kernel: " + line)
+                            notify("WATCHDOG=1")
+                            sleep(2)            # and look again at once
+                            continue
+                        if note != waiting:
+                            log(f"The iMac runs its fans by itself for now, because {note}. "
+                                f"ReScreen looks again every {RETRY_SECONDS} seconds.")
+                            waiting = note
+                    set_status("waiting", "ReScreen's fan control is starting" if early else note)
+                    notify("WATCHDOG=1")
+                    if checks is None or n < checks:
+                        sleep(2 if early else RETRY_SECONDS)
+                    continue
+
+            # Steer the hard drive fan.
+            assert smc is not None and writer is not None
             rpm, why = ctl.decide(read_temps(hwmon), quiet_setting(conf))
             try:
                 writer.set(rpm)
             except OSError as e:
-                log(f"Couldn't set the hard drive fan ({e.strerror or e}); the iMac keeps control.")
-                return 1
+                with contextlib.suppress(OSError):
+                    release_all(smc)
+                note = f"the hard drive fan couldn't be set ({e.strerror or e})"
+                if note != waiting:
+                    log(f"Couldn't set the hard drive fan ({e.strerror or e}); the iMac keeps control. "
+                        f"ReScreen tries again in {RETRY_SECONDS} seconds.")
+                    waiting = note
+                set_status("waiting", note)
+                ctl, writer = None, None
+                notify("WATCHDOG=1")
+                if checks is None or n < checks:
+                    sleep(RETRY_SECONDS)
+                continue
+            waiting = ""
             now_owner = "ReScreen" if rpm is not None else "the iMac"
             if now_owner != owner or (rpm is None and why != last_why):
                 log(f"Hard drive fan: {rpm} rpm, ReScreen's control ({why})" if rpm is not None
                     else f"Hard drive fan: the iMac's own control, because {why}")
                 owner, last_why = now_owner, why
+            if rpm is not None:
+                set_status("quiet", why, rpm)
+            else:
+                set_status("imac", why)
             if clock() >= next_summary:
                 log(status(smc, hwmon, sensors=False).replace("\n", "; "))
                 next_summary = clock() + SUMMARY_SECONDS
@@ -358,7 +503,9 @@ def run(smc_path: Path = SMC, hwmon: Path = HWMON, conf: Path = CONF, *, sleep=t
             if checks is None or n < checks:
                 sleep(CHECK_SECONDS)
     finally:
-        release_all(smc)
+        if smc is not None:
+            with contextlib.suppress(OSError):
+                release_all(smc)
     return 0
 
 
@@ -374,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
         smc = find_smc()
         if smc is not None and release_all(smc):
             log("Stopped; the fans are the iMac's own again.")
+        if (read_status() or {}).get("state") != "none":
+            set_status("stopped")
         return 0
 
     def stop(signum, frame):

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # The apps in the dock, in order: (id, name)
 APPS = [("airplay", "AirPlay"), ("moonlight", "Moonlight"), ("dvd", "DVD Player"), ("iplay", "iPlay"),
@@ -40,17 +40,24 @@ MENU_INK = "#16161a"
 ICON_FOR = {"rescreen": "update", "pair": "moonlight", "message": "message", "busy": "message"}
 
 
+def hint_key(cap: str) -> str | None:
+    """The key a click on a key hint ([Esc] Back, [S] Settings) presses, if it's one key."""
+    named = {"Esc": "Escape", "Enter": "Return", "Tab": "Tab", "Space": "space"}
+    if cap in named:
+        return named[cap]
+    return cap.lower() if len(cap) == 1 and cap.isalnum() else None
+
+
 @dataclass
 class Desk:
     """What the desktop shows, besides the View's own fields."""
     product: str                                  # iDisplay
     selected: int                                 # the dock's chosen app
     running: tuple[str, ...] = ()                 # apps with a dot under them
-    menu_app: str = "iDisplay"                    # bold, next to the logo
-    menu_hint: str = ""
-    status_items: tuple[str, ...] = ()            # right side of the menu bar, before the clock
+    menu_app: str = "iDisplay"                    # bold, next to the logo: the open window's name
     disc: str | None = None                       # a disc on the desktop: its name ("" = no name)
     splash: float | None = None                   # the loading screen: the spinner's turn, 0 to 1
+    hover: int | None = None                      # the dock icon under the mouse pointer
 
 
 @dataclass
@@ -619,14 +626,15 @@ def draw(pt, v) -> None:
         pt.round_rect(*dock_box, dock_r, fill="#c9d1e3", outline="#e8ecf5")
 
     menu_bar(pt, d, v, menu_h)
-    if v.panel is None:
-        centre(pt, v, d, menu_h, dock_box[1])
     if d.disc is not None:
         disc_icon(pt, d.disc, menu_h)
 
-    # the dock
+    # the dock: the chosen app (keys) or the one under the pointer is bigger, with its name
+    half_gap = p(13)
+    named = None
     for i, ((kind, name), x) in enumerate(zip(APPS, xs)):
-        sel = i == d.selected and v.panel is None
+        pt.hit(x - half_gap, dock_box[1] - p(30), x + size + half_gap, H, ("dock", i))
+        sel = i == d.hover if d.hover is not None else (i == d.selected and v.panel is None)
         s = round(size * 1.22) if sel else size
         ix = x - (s - size) / 2
         iy_ = iy - (s - size) - (p(8) if sel else 0)
@@ -634,10 +642,12 @@ def draw(pt, v) -> None:
         if kind in d.running:
             pt.dot(x + size / 2, dock_box[3] - p(9), p(5), "#1b1b22")
         if sel:
-            label(pt, x + size / 2, iy_ - p(18), name)
+            named = (x + size / 2, iy_ - p(18), name)
 
     if v.panel is not None:
         window(pt, v.panel, menu_h, dock_box[1])
+    if named:
+        label(pt, *named)                   # over a window, if one is open
     if v.toast:
         pt.toast(v.toast, v.toast_level)
 
@@ -670,42 +680,25 @@ def menu_bar(pt, d: Desk, v, menu_h: int) -> None:
                         fill=MENU_INK, outline="")
     x += p(58)
     t = pt.text(x, y, d.menu_app, 26, MENU_INK, "bold", anchor="w")
-    x = pt.c.bbox(t)[2] + p(34)
-    if d.menu_hint:
-        pt.text(x, y, d.menu_hint, 25, "#3c3c44", anchor="w")
+    x = pt.c.bbox(t)[2] + p(44)
+    # the display's name and what it's doing
+    t = pt.text(x, y, v.name, 25, MENU_INK, "medium", anchor="w")
+    x = pt.c.bbox(t)[2] + p(24)
+    r = p(7)
+    pt.dot(x + r, y, r, v.status_color)
+    t = pt.text(x + 2 * r + p(10), y, v.status, 25, "#2c2c34", anchor="w")
+    left = pt.c.bbox(t)[2] + p(44)
+    # date and time; before them, the network, as much of it as fits
     right = pt.W - p(30)
     t = pt.text(right, y, f"{v.date}   {v.clock}", 26, MENU_INK, "medium", anchor="e")
     right = pt.c.bbox(t)[0] - p(40)
-    for item in reversed(d.status_items):
-        t = pt.text(right, y, item, 25, "#2c2c34", anchor="e")
-        right = pt.c.bbox(t)[0] - p(36)
-
-
-def centre(pt, v, d: Desk, top: int, bottom: int) -> None:
-    """The iDisplay picture in the middle of the desktop, the display's name and what it's doing."""
-    p = pt.p
-    a = art(pt)
-    mw = p(700)
-    mh = DesktopArt.monitor_height(mw)
-    cx = pt.W / 2
-    y = top + (bottom - top - mh - p(200)) / 2
-    x = cx - mw / 2
-    if a:
-        pt.image(x, y, ("monitor", mw), lambda: a.monitor(mw))
-    else:
-        pt.round_rect(x, y, x + mw, y + mw * 0.735, p(18), fill="#d4d6dc", outline="")
-        pt.c.create_rectangle(x, y, x + mw, y + mw * 0.6, fill="#101014", outline="")
-    sx1, sy1, sx2, sy2 = DesktopArt.monitor_screen(mw)
-    pt.text(x + (sx1 + sx2) / 2, y + (sy1 + sy2) / 2, d.product, 96, WHITE, "semibold", anchor="center")
-    ty = y + mh + p(26)
-    shadow_text(pt, cx, ty, v.name, 50, WHITE, "semibold", anchor="n")
-    sf = pt.font(30, "medium")
-    sw = pt.measure(v.status, sf)
-    r = p(9)
-    sy = ty + p(96)
-    pt.dot(cx - sw / 2 - p(14), sy, r, v.status_color)
-    shadow_text(pt, cx + r, sy, v.status, 30, WHITE, "medium", anchor="center")
-    shadow_text(pt, cx, sy + p(40), v.footer, 24, "#e8ecf6", anchor="n")
+    sep = "   \u00b7   "
+    parts = v.footer.split(sep)
+    f = pt.font(24)
+    while parts and pt.measure(sep.join(parts), f) > right - left:
+        parts.pop()
+    if parts:
+        pt.text(right, y, sep.join(parts), 24, "#2c2c34", anchor="e")
 
 
 def disc_icon(pt, title: str, menu_h: int) -> None:
@@ -716,6 +709,7 @@ def disc_icon(pt, title: str, menu_h: int) -> None:
     dock_icon(pt, x, y, s, "dvd")
     shadow_text(pt, x + s / 2, y + s + p(8), title or "DVD", 24, WHITE, "medium", anchor="n",
                 width=p(260), justify="center")
+    pt.hit(x - p(20), y - p(10), x + s + p(20), y + s + p(60), ("disc",))
 
 
 def splash(pt, d: Desk) -> None:
@@ -753,6 +747,7 @@ def spinner(pt, cx, cy, size, turn: float, tags="spin") -> None:
 def window(pt, pn, top: int, bottom: int) -> None:
     """A page (settings, a message, an app) as a light window over the desktop."""
     c, p, W = pt.c, pt.p, pt.W
+    mark = len(pt.hits)                 # the window's click areas, moved with it below
     media = getattr(pn, "media", None)
     ww = p(1240 if pn.style == "list" else 1000 if media is None else 900)
     bar = p(58)
@@ -812,6 +807,11 @@ def window(pt, pn, top: int, bottom: int) -> None:
     oy = round(top + max(p(10), (room - height) / 2))
     c.move("pn", 0, oy)
     box = (round(x1), oy, round(x1 + ww), oy + round(height))
+    pt.hits[mark:] = [(hx1, hy1 + oy, hx2, hy2 + oy, act) for hx1, hy1, hx2, hy2, act in pt.hits[mark:]]
+    pt.hits.insert(mark, (*box, ("window",)))           # under the rest: a click on nothing does nothing
+    rr = bar * 0.2
+    close_x, close_y = box[0] + bar * 0.55, oy + bar / 2
+    pt.hit(close_x - rr * 1.8, close_y - rr * 1.8, close_x + rr * 1.8, close_y + rr * 1.8, ("key", "Escape"))
     r = p(20)
     a = art(pt)
     if a:
@@ -821,6 +821,8 @@ def window(pt, pn, top: int, bottom: int) -> None:
     else:
         under = pt.round_rect(*box, r, fill="#ececef", outline="#9a9aa2")
         c.create_line(box[0], box[1] + bar, box[2], box[1] + bar, fill="#bdbdc4", tags="pnbar")
+        for i, col in enumerate(("#ff6058", "#ffbe2e", "#28c842")):
+            pt.dot(box[0] + bar * 0.55 + i * bar * 0.62, close_y, rr, col)
     first = c.find_withtag("pn")
     if first:
         c.tag_lower(under, first[0])
@@ -836,6 +838,8 @@ def key_hints(pt, keys, y, cx) -> None:
     total = sum(kw + gap_in + lw for _, _, kw, lw in parts) + gap_out * (len(parts) - 1)
     x = cx - total / 2
     for k, lb, kw, lw in parts:
+        if hint_key(k):
+            pt.hit(x - p(6), y - p(26), x + kw + gap_in + lw + p(6), y + p(26), ("key", hint_key(k)))
         pt.round_rect(x, y - p(20), x + kw, y + p(20), p(8), fill="#fbfbfc", outline="#c4c4cc", tags="pn")
         pt.text(x + kw / 2, y, k, 22, INK, "semibold", anchor="center", tags="pn")
         pt.text(x + kw + gap_in, y, lb, 24, INK2, anchor="w", tags="pn")
@@ -848,6 +852,7 @@ def button_rows(pt, pn, x, y, inner) -> int:
     bx = x + (inner - bw) / 2
     for i, row in enumerate(pn.rows):
         sel = i == pn.selected
+        pt.hit(bx, y, bx + bw, y + bh, ("button", i))
         if sel:
             pt.pill(bx, y, bx + bw, y + bh, p(14), (42, 124, 245, 255), tags="pn")
         else:
@@ -870,6 +875,7 @@ def list_rows(pt, pn, x, y, inner) -> int:
     for j, row in enumerate(shown):
         i = top + j
         ry = y + j * rh
+        pt.hit(x, ry, x + inner, ry + rh, ("row", i))
         sel = i == pn.selected
         if sel:
             pt.pill(x + p(5), ry + p(4), x + inner - p(5), ry + rh - p(4), p(10), (42, 124, 245, 255), tags="pn")
@@ -884,8 +890,10 @@ def list_rows(pt, pn, x, y, inner) -> int:
             pt.text(vx, ry + rh / 2, row.value, 27, WHITE if sel else INK2, anchor="e", tags="pn")
     if top > 0:
         pt.text(x + inner / 2, y - p(6), "▲", 16, INK3, anchor="s", tags="pn")
+        pt.hit(x + inner / 2 - p(60), y - p(30), x + inner / 2 + p(60), y, ("scroll", -1))
     if top + len(shown) < n:
         pt.text(x + inner / 2, y + h + p(4), "▼", 16, INK3, anchor="n", tags="pn")
+        pt.hit(x + inner / 2 - p(60), y + h, x + inner / 2 + p(60), y + h + p(30), ("scroll", 1))
     return y + h
 
 
@@ -934,6 +942,8 @@ def controls(pt, cx, y, m: Media, ink: str, sel_fill, tags="pn"):
         x = cx + dx
         big = i == 1
         r = p(54) if big else p(40)
+        if m.controls:
+            pt.hit(x - r, y - r, x + r, y + r, ("media", i))
         if m.controls and i == m.selected:
             pt.pill(x - r, y - r, x + r, y + r, r, sel_fill, tags=tags)
         col = ink if m.controls else "#9a9aa2"
@@ -973,6 +983,7 @@ def media_window(pt, pn, m: Media, x1, y, ww, pad) -> int:
         vx1, vx2 = x1 + pad + p(50), x1 + ww - pad - p(50)
         pt.text(vx1 - p(16), y, "\U0001f508", 24, INK3, anchor="e", tags="pn")
         slider(pt, vx1, vx2, y, m.volume, True)
+        pt.hit(vx1 - p(24), y - p(26), vx2 + p(24), y + p(26), ("volume", vx1, vx2))
         pt.text(vx2 + p(16), y, "\U0001f50a", 24, INK3, anchor="w", tags="pn")
         y += p(60)
     px1, px2 = x1 + pad, x1 + ww - pad

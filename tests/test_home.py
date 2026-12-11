@@ -3,10 +3,13 @@
 import configparser
 import datetime
 import json
+import os
 import random
 import re
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -740,6 +743,36 @@ class DvdPlayer(unittest.TestCase):
         self.assertEqual([a(k) for k in ("XF86AudioRaiseVolume", "XF86AudioLowerVolume", "XF86Back",
                                          "XF86Forward", "Return", "XF86AudioPlay", "XF86MenuKB", "Escape")],
                          ["up", "down", "left", "right", "activate", "activate", "quit", "quit"])
+
+    def test_a_keyboards_volume_keys_in_a_menu(self):
+        a = lambda k: dvdplayer.dvd_action(k, in_menu=True, from_remote=False)  # noqa: E731
+        self.assertEqual([a(k) for k in ("XF86AudioRaiseVolume", "XF86AudioLowerVolume", "Up", "Down")],
+                         ["volume+", "volume-", "up", "down"])
+
+    def test_the_remotes_receiver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for n, (vendor, product) in enumerate((("05ac", "0250"), ("05ac", "8242"))):     # keyboard, remote
+                ids = root / f"event{n}" / "device" / "id"
+                ids.mkdir(parents=True)
+                (ids / "vendor").write_text(vendor + "\n")
+                (ids / "product").write_text(product + "\n")
+            self.assertEqual(dvdplayer.find_remote(root), Path("/dev/input/event1"))
+            self.assertIsNone(dvdplayer.find_remote(root / "none"))
+            rd, wr = os.pipe()
+            watch = dvdplayer.RemoteWatch(None)
+            self.assertFalse(watch.pressed())                  # no receiver: a volume key is a keyboard's
+            watch.path, watch.readable = Path("/dev/input/event1"), True
+            threading.Thread(target=watch.read, args=(rd,), daemon=True).start()
+            self.assertFalse(watch.pressed())
+            os.write(wr, dvdplayer.INPUT_EVENT.pack(0, 0, 4, 4, 0x1e) + dvdplayer.INPUT_EVENT.pack(0, 0, 1, 115, 1))
+            for _ in range(100):
+                if watch.pressed():
+                    break
+                time.sleep(0.01)
+            self.assertTrue(watch.pressed())                   # + on the remote, just now
+            self.assertFalse(watch.pressed(within=0.0))
+            os.close(wr)
 
     def test_film_keys(self):
         a = lambda k: dvdplayer.dvd_action(k, in_menu=False)  # noqa: E731

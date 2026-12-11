@@ -46,7 +46,8 @@ class FakeCanvas(preview.SvgCanvas):
         super().__init__(width, height)
 
     def pack(self, **kw): pass
-    def configure(self, **kw): pass
+    def configure(self, **kw): self.cursor = kw.get("cursor", getattr(self, "cursor", ""))
+    def bind(self, event, fn): self.__dict__.setdefault("bindings", {})[event] = fn
 
 
 class FakeFont:
@@ -342,7 +343,10 @@ class AppTest(unittest.TestCase):
         self.assertIn("Style: iDisplay", self.app.toast)
         self.assertIsNotNone(self.app.view().desk)              # the desktop, menu bar and dock
         self.app.redraw()
-        self.assertIn("AirPlay: ", self.drawn_text())           # the menu bar's status
+        text = self.drawn_text()
+        self.assertIn("iMac Display Ready", text)                # the menu bar: name, status, network
+        self.assertIn("Home Network", text)
+        self.assertNotIn("Enter opens it", text)                 # no key instructions up there
         self.press("Right")
         self.assertEqual(self.app.cfg["display"]["style"], "rescreen")
         self.assertIsNone(self.app.view().desk)
@@ -365,6 +369,103 @@ class AppTest(unittest.TestCase):
         self.app.dock_sel = 0
         self.press("XF86AudioPlay")                            # the white Apple Remote's centre button
         self.assertIsInstance(self.app.pages[-1], home.AirPlayPage)
+
+    # -- the mouse -----------------------------------------------------------
+
+    def spot(self, *action):
+        """The middle of the place a click does `action` (the screen is drawn afresh first)."""
+        self.app.last_drawn = None
+        self.app.redraw()
+        for x1, y1, x2, y2, act in reversed(self.app.painter.hits):
+            if act[:len(action)] == action:
+                return (x1 + x2) / 2, (y1 + y2) / 2
+        self.fail(f"nothing to click for {action}: {[h[4] for h in self.app.painter.hits]}")
+
+    def click(self, *action):
+        x, y = self.spot(*action)
+        self.app.on_click(SimpleNamespace(x=x, y=y))
+
+    def test_mouse_on_the_desktop(self):
+        self.idisplay()
+        settings = [k for k, _ in home.desktop.APPS].index("settings")
+        self.assertEqual(self.app.cursor, "none")              # no pointer until the mouse moves
+        x, y = self.spot("dock", settings)
+        self.app.on_motion(SimpleNamespace(x=x, y=y))
+        self.assertEqual(self.app.cursor, "left_ptr")
+        self.assertEqual(self.app.dock_hover, settings)        # the icon under the pointer grows
+        self.app.redraw()
+        self.assertIn("Settings", self.drawn_text())           # ...with its name above it
+        self.press("Left")                                     # a key hides the pointer again
+        self.assertEqual(self.app.cursor, "none")
+        self.assertIsNone(self.app.dock_hover)
+        self.click("dock", settings)
+        page = self.app.pages[-1]
+        self.assertIsInstance(page, home.SettingsPage)
+        self.app.on_wheel(1)                                   # the wheel moves down the list
+        self.assertEqual(page.sel, 1)
+        self.click("row", 0)                                   # Name: a click opens it
+        self.assertIsInstance(self.app.pages[-1], home.TextPage)
+        self.click("key", "Escape")                            # the red dot closes the window
+        self.assertIs(self.app.pages[-1], page)
+        self.click("dock", 0)                                  # another app's icon: its window instead
+        self.assertEqual(len(self.app.pages), 1)
+        self.assertIsInstance(self.app.pages[-1], home.AirPlayPage)
+        self.app.pages.clear()
+        self.app.blank()
+        self.click("dock", settings)                           # a dark screen: the click only wakes it
+        self.assertFalse(self.app.blanked)
+        self.assertEqual(self.app.pages, [])
+        self.app.last_activity -= 5
+        self.app.update()
+        self.assertEqual(self.app.cursor, "left_ptr")
+        self.app.pointer_seen -= 5                             # still for a while: the pointer hides
+        self.app.update()
+        self.assertEqual(self.app.cursor, "none")
+
+    def test_mouse_in_now_playing(self):
+        self.idisplay()
+        self.app.open_app("iplay")
+        self.app.music.feed(["Title: Evening Light", "Artist: The Quiet Hours"])
+        self.click("media", 2)
+        self.assertIn("(demo) next", self.app.toast)
+        x1, x2 = next(h[4][1:] for h in self.app.painter.hits if h[4][0] == "volume")
+        _, y = self.spot("volume")
+        self.app.on_click(SimpleNamespace(x=x1 + (x2 - x1) / 4, y=y))
+        self.assertAlmostEqual(self.app.volume_level, 0.25, places=2)
+        self.app.on_drag(SimpleNamespace(x=x2 + 50, y=y))      # dragged past the end: all the way up
+        self.app.on_release(SimpleNamespace(x=x2 + 50, y=y))
+        self.assertEqual(self.app.volume_level, 1.0)
+        self.assertIsNone(self.app.dragging)
+
+    def test_mouse_in_rescreen_style(self):
+        self.app.pages.clear()
+        self.click("key", "s")                                 # the [S] Settings hint at the bottom
+        self.assertIsInstance(self.app.pages[-1], home.SettingsPage)
+        self.click("key", "Escape")
+        self.assertEqual(self.app.pages, [])
+        self.app.show_power()
+        rows = [r.label for r in self.app.pages[-1].panel(self.app).rows]
+        self.click("button", rows.index("Cancel"))
+        self.assertEqual(self.app.pages, [])
+        opened = []
+        self.app.open_moonlight = lambda: opened.append(True)
+        self.click("key", "m")                                 # the Moonlight card: like pressing M
+        self.assertEqual(opened, [True])
+        hosts = []
+        self.app.host_key = hosts.append
+        self.click("key", "2")                                 # a computer in it: like pressing its number
+        self.assertEqual(hosts, [2])
+
+    def test_fan_details(self):
+        self.app.pages.clear()
+        self.press("s")
+        page = self.app.pages[-1]
+        page.sel = [i for i, _ in page.items(self.app)].index("fan_speeds")
+        self.press("Return")
+        self.assertEqual(self.title(), "Fans")
+        self.assertIn("ReScreen is keeping the hard drive fan quiet", " ".join(self.app.pages[-1].panel(self.app).lines))
+        self.press("Return")                                   # OK
+        self.assertIs(self.app.pages[-1], page)
 
     def test_statistics(self):
         self.idisplay()

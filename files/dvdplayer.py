@@ -36,8 +36,10 @@ import fcntl
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -287,6 +289,19 @@ def read_volume() -> float | None:
     return None if parsed is None or parsed[1] else parsed[0] / 100
 
 
+def set_volume(level: float) -> float | None:
+    """Set the speakers' volume, 0 to 1 (Now Playing's slider). Returns the level it's at afterwards."""
+    pct = max(0, min(100, round(level * 100)))
+    if shutil.which("wpctl"):
+        _run(["wpctl", "set-mute", SINK, "0"])
+        _run(["wpctl", "set-volume", SINK, f"{pct}%"])
+    elif shutil.which("amixer"):
+        _run(["amixer", "set", "Master", f"{pct}%", "unmute"])
+    else:
+        return None
+    return read_volume()
+
+
 def change_volume(step: str) -> tuple[str, float | None]:
     """step is '+', '-' or 'mute' (toggle). Returns text for the screen and the
     level from 0 to 1 (None when muted or unknown)."""
@@ -316,9 +331,13 @@ MENU_KEYS = {"XF86MenuKB", "Menu", "m", "M"}
 PLAY_KEYS = {"XF86AudioPlay", "XF86AudioPause", "space", "Return", "KP_Enter"}
 
 
-def dvd_action(keysym: str, in_menu: bool) -> str:
-    """What a key does in the player. The Apple Remote has no up/down buttons,
-    so in a DVD menu its + and - move up and down (as Front Row did)."""
+VOLUME_KEYS = {"XF86AudioRaiseVolume", "XF86AudioLowerVolume"}
+
+
+def dvd_action(keysym: str, in_menu: bool, from_remote: bool = True) -> str:
+    """What a key does in the player. The Apple Remote has no up/down buttons, so in a DVD menu its
+    + and - move up and down (as Front Row did). They give the same keys as a keyboard's volume keys,
+    which always change the volume: from_remote says which it was."""
     k = keysym
     if k in ("Escape", "q", "Q"):
         return "quit"
@@ -326,7 +345,7 @@ def dvd_action(keysym: str, in_menu: bool) -> str:
         return "eject"
     if k == "XF86AudioMute":
         return "mute"
-    if in_menu:
+    if in_menu and not (k in VOLUME_KEYS and not from_remote):
         if k in ("Up", "KP_Up", "XF86AudioRaiseVolume"):
             return "up"
         if k in ("Down", "KP_Down", "XF86AudioLowerVolume"):
@@ -366,6 +385,64 @@ def log(msg: str) -> None:
     print(time.strftime("%Y-%m-%d %H:%M:%S"), "dvd:", msg, flush=True)
 
 
+# The Apple Remote's receiver inside the iMac (USB 05ac:8240-8243 or 1440), and the kernel's input event
+APPLE_IR = {"8240", "8241", "8242", "8243", "1440"}
+INPUT_EVENT = struct.Struct("llHHi")       # struct input_event: time, type, code, value
+EV_KEY = 1
+
+
+def find_remote(sys_input: Path = Path("/sys/class/input")) -> Path | None:
+    """The Apple Remote receiver's event device (/dev/input/eventN), if the iMac has one."""
+    with contextlib.suppress(OSError):
+        for d in sorted(sys_input.glob("event*")):
+            ids = d / "device" / "id"
+            with contextlib.suppress(OSError):
+                if ((ids / "vendor").read_text().strip().lower() == "05ac"
+                        and (ids / "product").read_text().strip().lower() in APPLE_IR):
+                    return Path("/dev/input") / d.name
+    return None
+
+
+class RemoteWatch:
+    """Notes when an Apple Remote button was last pressed, by reading its receiver alongside X: its + and -
+    give the same keys as a keyboard's volume keys, and only the receiver tells them apart.
+    (The installer's udev rule, 70-rescreen-remote.rules, lets the person at the screen read it.)"""
+
+    def __init__(self, path: Path | None):
+        self.path, self.last = path, -1e9
+        self.readable = False
+        if path is None:
+            return
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError as e:
+            log(f"Apple Remote receiver {path}: can't read it ({e.strerror}); in DVD menus, the volume keys "
+                "move up and down, for the remote")
+            return
+        self.readable = True
+        threading.Thread(target=self.read, args=(fd,), daemon=True).start()
+
+    def read(self, fd: int) -> None:
+        size = INPUT_EVENT.size
+        while True:
+            try:
+                data = os.read(fd, size * 32)
+            except OSError:
+                return
+            if not data:
+                return
+            for i in range(0, len(data) - size + 1, size):
+                _, _, kind, _, value = INPUT_EVENT.unpack_from(data, i)
+                if kind == EV_KEY and value in (1, 2):      # pressed, or held
+                    self.last = time.monotonic()
+
+    def pressed(self, within: float = 0.4) -> bool:
+        """A remote button was pressed just now. Without a readable receiver: True if the iMac has one."""
+        if not self.readable:
+            return self.path is not None
+        return time.monotonic() - self.last < within
+
+
 class Player:
     START_TIMEOUT = 40      # seconds for a disc to start (a cold SuperDrive is slow)
 
@@ -399,6 +476,7 @@ class Player:
         self.menu_hint_shown = False
         self.paused = False
         self.last_disc_check = 0.0
+        self.remote = RemoteWatch(find_remote())
 
         root.bind("<KeyPress>", self.on_key)
         root.protocol("WM_DELETE_WINDOW", lambda: self.finish(EXIT_DONE, "window closed"))
@@ -461,7 +539,7 @@ class Player:
         if self.playing_since:
             menu = self.title_is_menu()
             if menu and not self.in_menu and not self.menu_hint_shown:
-                self.osd("Arrows or + -  to choose   ·   MENU leaves the DVD", 4500)
+                self.osd("Arrows (or the remote's + -) choose   ·   MENU leaves the DVD", 4500)
                 self.menu_hint_shown = True
             self.in_menu = menu
 
@@ -475,8 +553,15 @@ class Player:
     # -- keys ---------------------------------------------------------------
 
     def on_key(self, event) -> None:
-        action = dvd_action(event.keysym, self.in_menu)
-        if not action:
+        k = event.keysym
+        if self.in_menu and k in VOLUME_KEYS and self.remote.readable:
+            # The remote's + or -, or a keyboard's volume key? Give the receiver's own reading a moment.
+            self.root.after(80, lambda: self.act(dvd_action(k, True, self.remote.pressed())))
+            return
+        self.act(dvd_action(k, self.in_menu, self.remote.pressed()))
+
+    def act(self, action: str) -> None:
+        if not action or self.code is not None:
             return
         p, N = self.player, self.vlc.NavigateMode
         if action == "quit":
@@ -490,7 +575,10 @@ class Player:
             p.set_pause(1 if self.paused else 0)
             self.osd("Paused" if self.paused else "Playing", 0 if self.paused else 1200)
         elif action in ("volume+", "volume-", "mute"):
-            text, _ = change_volume({"volume+": "+", "volume-": "-", "mute": "mute"}[action])
+            text, level = change_volume({"volume+": "+", "volume-": "-", "mute": "mute"}[action])
+            if level is None and text != "Muted":
+                text = self.vlc_volume(action)          # the speakers' volume can't be changed: VLC's own
+            log(f"{action}: {text}")
             self.osd(text, 1200)
         elif action == "next-chapter":
             p.next_chapter()
@@ -507,6 +595,19 @@ class Player:
             p.set_title(0)                               # title 0 is the DVD's menu
             self.osd("DVD menu   ·   MENU again leaves the DVD", 2500)
             self.menu_hint_shown = True
+
+    def vlc_volume(self, action: str) -> str:
+        p = self.player
+        try:
+            if action == "mute":
+                p.audio_toggle_mute()
+                return "Muted" if p.audio_get_mute() else "Sound on"
+            v = max(0, min(100, p.audio_get_volume() + (10 if action == "volume+" else -10)))
+            p.audio_set_volume(v)
+            return f"Volume {v}%"
+        except Exception as e:  # noqa: BLE001
+            log(f"VLC's volume: {e}")
+            return "Volume can't be changed"
 
     def finish(self, code: int, why: str, eject_disc: bool = False) -> None:
         if self.code is not None:

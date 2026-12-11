@@ -22,7 +22,10 @@ page covers installing, updating and building ReScreen.
 - **Apple Remote:** works everywhere: settings, setup, DVD menus, play/pause and volume.
 - **Settings on screen:** name, Wi-Fi, an AirPlay code, picture smoothness, screen sleep, clock, and more.
   Press <kbd>S</kbd>, or <kbd>MENU</kbd> on the remote.
-- **Nothing showing for 10 minutes:** the screen turns off. A key, the remote, a device or a disc wakes it.
+- **Nothing showing for 10 minutes:** the screen turns off. A key, the mouse, the remote, a device or a disc wakes it.
+- **A mouse works too:** click settings, buttons and the keys shown at the bottom of a page; the wheel
+  scrolls lists. In the iDisplay style, click an app in the dock to open it and a window's red dot to
+  close it. The pointer only shows while the mouse is in use.
 - **Quiet fans:** the hard drive fan follows the drive's own temperature, so it doesn't race when the
   drive's original sensor is gone (as after an SSD upgrade). See [Fans](#fans).
 - **Music:** music sent over AirPlay shows *Now Playing*: the cover, the song, back, play/pause and
@@ -30,9 +33,9 @@ page covers installing, updating and building ReScreen.
 - **About this iMac:** the iMac's parts, temperatures, fans and network, and an internet speed test.
 - **Updates:** automatic at night, or Settings → *Check for updates*: install now, or schedule it.
 - **Two styles:** ReScreen's own (the default, pictured above), or *iDisplay* (Settings → *Style*): a
-  desktop with a menu bar, a dock of apps (AirPlay, Moonlight, DVD Player, iPlay, Statistics,
-  Software Update, Settings, Power) and windows, and its own start-up screen. All its pictures and
-  icons are drawn by ReScreen's own code.
+  desktop with a menu bar (the open app, the display's name and status, the network, date and time),
+  a dock of apps (AirPlay, Moonlight, DVD Player, iPlay, Statistics, Software Update, Settings, Power)
+  and windows, and its own start-up screen. All its pictures and icons are drawn by ReScreen's own code.
 
 ## What can connect
 
@@ -287,13 +290,14 @@ fork) does this on Windows, BetterDisplay on a Mac.
 | D | ▶❚❚ | Play the DVD in the drive |
 | E or ⏏ | | Eject the disc |
 | ↑ ↓ or the brightness keys | | Screen brightness (the brightness keys work during a film, Moonlight or AirPlay too) |
-| Volume keys | + − | Volume |
+| Volume keys | + − | Volume (in a DVD's menu, the remote's + − move up and down; a keyboard's volume keys still change the volume) |
 | P | | Power menu: turn off, restart, restart into macOS |
 | Ctrl+Option+fn+F2 | | Text screen for maintenance (log in as `imac`). Ctrl+Option+fn+F1 comes back |
 
 In the settings and other menus: ↑ ↓ (remote + −) move, ← → (remote ◀◀ ▶▶) change a value,
 Enter (remote centre or ▶❚❚) chooses, Esc (remote MENU) goes back. In the iDisplay style, ← → choose
-an app in the dock and Enter opens it; the other keys work as above.
+an app in the dock and Enter opens it; the other keys work as above. A mouse can click instead of
+pressing: rows, buttons, the key hints at the bottom of a page, the dock and a window's red dot.
 
 ### Settings
 
@@ -358,13 +362,22 @@ drive's own temperature through the kernel's `drivetemp` module instead, and set
 | 45 to 55 °C | Faster and faster, up to its maximum |
 | 58 °C | Back to the SMC's own control, until the drive has cooled by 5 °C |
 
+A solid-state drive that doesn't report its temperature (every built-in disk non-rotational in
+`/sys/block`) gets a fan that follows the processor and graphics chip instead. A spinning disk without
+a thermometer leaves the fan to the SMC.
+
 It also speeds up when the processor passes 75 °C or the graphics chip 72 °C, and goes back to the
 SMC at 92 °C or 86 °C. The fan goes back to the SMC as well when a temperature can't be read, when
 Settings → *Fans* is set to *The iMac's own* (`[fans] mode = auto` in `/etc/rescreen.conf`), and
 whenever the service stops, crashes or hangs (systemd runs `fans.py --release` afterwards, and its
 watchdog catches a hang). The processor and DVD drive fans are never touched.
 
-Settings → *Fan speeds* shows all three fans. On the iMac, `python3 /usr/local/lib/rescreen/fans.py --status`
+If the fan driver (`applesmc`) or the drive's thermometer (`drivetemp`) is missing a minute after
+startup, the service runs `modprobe` for it once, copies the kernel's messages about it into the log,
+and looks again every 30 seconds; it only stops for good on a computer that isn't an Apple one.
+
+Settings → *Fan speeds* shows all three fans; choosing it shows what the service is doing and why
+(from `/run/rescreen-fans.status`). On the iMac, `python3 /usr/local/lib/rescreen/fans.py --status`
 shows the temperatures, the fans, and the SMC's own sensors; `/var/log/rescreen-fans.log` notes every
 change of control and, every 30 minutes, the temperatures and speeds.
 
@@ -375,13 +388,13 @@ version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md
 doesn't work, the logs above say what happened.
 
 Every change is also checked on a normal Linux PC:
-- `python3 -m unittest discover tests`: 133 tests. They cover the parsers, the settings file, the
+- `python3 -m unittest discover tests`: 144 tests. They cover the parsers, the settings file, the
   pages and their keys (in both styles), the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
   picture is made to fill the screen, the updater, Check for updates and scheduled updates, the fan control on a pretend
   iMac (its fan and temperature files, including hot, unreadable and missing ones), Now Playing (UxPlay's song lines,
   and play/pause reaching a pretend phone), About this iMac and the speed test, the start-up screen following the
-  style, and the whole screen program running in demo mode against a stand-in for Tk, with keys pressed as someone at
-  the iMac would.
+  style, and the whole screen program running in demo mode against a stand-in for Tk, with keys pressed and the mouse
+  clicked, rolled and dragged as someone at the iMac would.
 - `tools/preview.py` draws the real drawing code to an image; the pictures in `docs/images` come from it.
 - In a UEFI virtual machine, the ISO boots, starts the installer, asks only the expected questions,
   and pre-selects the free space, leaving the EFI and macOS partitions alone.

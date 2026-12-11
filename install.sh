@@ -378,12 +378,26 @@ if [ "$IN_INSTALLER" != 1 ] && [ -w /proc/sys/dev/cdrom/autoclose ]; then
     echo 0 > /proc/sys/dev/cdrom/autoclose || true
 fi
 
+# The Apple Remote's + and - give the same keys as a keyboard's volume keys. In a DVD menu the
+# remote's move up and down (it has no arrow buttons) while a keyboard's change the volume, so the
+# DVD player reads the remote's receiver to tell them apart: let the person at the screen read it.
+cat > /etc/udev/rules.d/70-rescreen-remote.rules <<'EOF'
+# ReScreen: the Apple Remote's receiver can be read by the person at the screen (the DVD player).
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="8240|8241|8242|8243|1440", TAG+="uaccess"
+EOF
+if [ "$IN_INSTALLER" != 1 ]; then
+    udevadm control --reload >/dev/null 2>&1 || true
+    udevadm trigger --action=change --subsystem-match=input >/dev/null 2>&1 || true
+fi
+
 systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer rescreen-fans.service \
     rescreen-style.path >/dev/null
 if [ "$IN_INSTALLER" != 1 ]; then
     systemctl start rescreen-update.timer >/dev/null 2>&1 || true
     modprobe -a applesmc drivetemp >/dev/null 2>&1 || true
     # restart: an update brings a new fans.py. It gives the fans back to the iMac while it restarts.
+    # (reset-failed: an older version could give up after failing a few times.)
+    systemctl reset-failed rescreen-fans.service >/dev/null 2>&1 || true
     systemctl restart rescreen-fans.service >/dev/null 2>&1 || true
 fi
 

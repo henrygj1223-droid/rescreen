@@ -1,5 +1,41 @@
 # Changes
 
+## 3.1 (11 December 2026)
+
+From the third bug list.
+- **Fans** ("Fan Controller is no longer in settings so the fans run full throttle"). *Fans* and
+  *Fan speeds* moved near the top of Settings, so they show without scrolling (the iDisplay window's
+  list scrolls, and they were below its edge). On an Apple computer they stay even when the fan
+  controller can't be found (*Not found*), and choosing *Fan speeds* opens a page saying what the
+  fan service is doing and why, with each fan and temperature. `fans.py` no longer stops when
+  `applesmc` or the drive's thermometer is missing: a minute after starting it runs `modprobe` for the
+  missing driver once, copies the kernel's messages about it into the log, and looks again every 30
+  seconds. A solid-state drive that doesn't report its temperature gets a fan that follows the
+  processor and graphics chip, instead of the SMC's full speed. A fan that can't be set is tried again
+  30 seconds later rather than ending the service, which now writes `/run/rescreen-fans.status` for
+  the settings page. systemd restarts it however often it fails (`StartLimitIntervalSec=0`), and the
+  update clears an earlier failed state.
+- **Mouse support** ("Add Mouse support in the home page"), in both styles. The pointer appears when
+  the mouse moves and hides when it's still for 3 seconds or a key is pressed. A click on a row or
+  button chooses it, a click on a key hint at the bottom of a page presses that key, and the wheel
+  moves through lists. iDisplay: pointing at a dock icon makes it grow and shows its name, a click
+  opens it, the red dot closes a window, a click on the disc opens DVD Player, and iPlay's buttons and
+  volume slider (dragged) work. ReScreen's style: the Moonlight card opens Moonlight, a computer in it
+  shows that computer, and the DVD card plays the disc. The mouse also wakes the screen; that first
+  click does nothing else. The painter notes what each click does where as it draws.
+- **The menu bar** ("Remove the instructions from the top bar, and instead add the information
+  that's below the logo"): the open app, the display's name and status, then the network and its
+  addresses (as many as fit), the date and the time. No key instructions.
+- **No picture on the desktop** ("Remove the logo from the main screen but NOT the loading screen"):
+  the iDisplay desktop shows the lake and the dock. The loading screen and the start-up screen keep
+  the iDisplay picture.
+- **DVD volume** ("Volume Controlls in dvd player not working"). In a disc's menu the volume keys
+  moved up and down, because the Apple Remote's + and − send the same keys and are its only up and
+  down. The player now reads the remote's receiver (`/dev/input`, USB 05ac:8240-8243 or 1440) to tell
+  them apart: a keyboard's volume keys always change the volume, the remote's still move in menus.
+  A new udev rule, `70-rescreen-remote.rules`, lets the person at the screen read the receiver. If the
+  system volume can't be changed, the player changes VLC's own, and `dvd.log` notes each change.
+
 ## 3.0 (10 December 2026)
 
 From the second bug list. ReScreen's own look stays the default; everything new works in both styles.

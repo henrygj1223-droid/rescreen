@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -624,18 +625,12 @@ class View:
 STYLES = {"rescreen": "ReScreen", "idisplay": "iDisplay"}
 
 
-def make_desk(v: View, *, product: str, selected: int, running: tuple[str, ...], links: list[Link], ssid: str,
-              disc: str | None, splash: float | None) -> desktop.Desk:
-    """What the iDisplay desktop shows besides the View: the menu bar's words, the dock, a disc."""
-    if v.panel is not None:
-        name = desktop.WINDOW_TITLES.get(v.panel.app or v.panel.kind) or v.panel.title
-        hint = "Esc closes the window"
-    else:
-        name, hint = product, "\u2190 \u2192 choose an app    Enter opens it"
-    wifi = next((lk for lk in links if lk.kind == "wifi"), None)
-    net = (f"Wi-Fi: {ssid}" if wifi and ssid else "Wi-Fi" if wifi else "Ethernet" if links else "Not connected")
-    status = (f"AirPlay: {v.cards[0].status}", net) if v.cards else (net,)
-    return desktop.Desk(product, selected, running, name, hint, status, disc, splash)
+def make_desk(v: View, *, product: str, selected: int, running: tuple[str, ...], disc: str | None,
+              splash: float | None, hover: int | None = None) -> desktop.Desk:
+    """What the iDisplay desktop shows besides the View (whose name, status and network go in the
+    menu bar): the open window's name, the dock, a disc."""
+    name = (desktop.WINDOW_TITLES.get(v.panel.app or v.panel.kind) or v.panel.title) if v.panel else product
+    return desktop.Desk(product, selected, running, name, disc, splash, hover)
 
 
 def style_of(cfg: configparser.ConfigParser) -> str:
@@ -792,7 +787,8 @@ def on_off(v: bool) -> str:
 def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
                    version: str = "", has_disc: bool = False,
                    fan_speeds: str | None = None, scheduled: str = "") -> list[tuple[str, Row]]:
-    """The rows of the settings page, as (id, Row). fan_speeds is None on a computer without Apple fans."""
+    """The rows of the settings page, as (id, Row). fan_speeds is None on a computer that isn't an Apple one
+    ("" when its fans can't be found)."""
     d, a, m = cfg["display"], cfg["airplay"], cfg["moonlight"]
     pin = a.get("pin", "").strip()
     try:
@@ -805,6 +801,12 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
         ("pin", Row("AirPlay code", f"Code {pin}" if re.fullmatch(r"\d{4}", pin) else "Off")),
         ("latency", Row("AirPlay picture", "Lowest delay" if a.getboolean("low_latency") else "Smoothest")),
         ("sleep", Row("Turn screen off", f"After {mins} minutes" if mins else "Never")),
+    ]
+    if fan_speeds is not None:      # near the top, where it shows without scrolling
+        items += [("fans", Row("Fans", "Quiet" if fans.is_quiet(cfg["fans"].get("mode", "quiet"))
+                               else "The iMac's own")),
+                  ("fan_speeds", Row("Fan speeds", fan_speeds or "Not found", True))]
+    items += [
         ("clock", Row("Clock", "24-hour" if d.get("clock", "12h").strip().lower() == "24h" else "12-hour")),
         ("style", Row("Style", STYLES[style_of(cfg)])),
     ]
@@ -816,10 +818,6 @@ def settings_items(cfg: configparser.ConfigParser, *, ssid: str, has_dvd: bool,
         items.append(("dvd_auto", Row("Play DVDs when inserted", on_off(cfg["dvd"].getboolean("auto_play")))))
         if has_disc:
             items.append(("eject", Row("Eject the disc")))
-    if fan_speeds is not None:
-        items += [("fans", Row("Fans", "Quiet" if fans.is_quiet(cfg["fans"].get("mode", "quiet"))
-                               else "The iMac's own")),
-                  ("fan_speeds", Row("Fan speeds", fan_speeds or "Unknown"))]
     items += [("about", Row("About this iMac", "", True)),
               ("updates", Row("Automatic updates", on_off(cfg["updates"].getboolean("automatic")))),
               ("version", Row(f"{STYLES[style_of(cfg)]} version", version)),
@@ -1148,9 +1146,20 @@ class Painter:
         self.s = min(width / 2560, height / 1440)
         self.small: dict = {}
         self.big: dict = {}
+        # What a mouse click does where (the iDisplay style): (x1, y1, x2, y2, action), last on top
+        self.hits: list[tuple[float, float, float, float, tuple]] = []
 
     def p(self, v: float) -> int:
         return round(v * self.s)
+
+    def hit(self, x1, y1, x2, y2, action: tuple) -> None:
+        self.hits.append((x1, y1, x2, y2, action))
+
+    def hit_at(self, x: float, y: float) -> tuple | None:
+        for x1, y1, x2, y2, action in reversed(self.hits):
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return action
+        return None
 
     def font(self, size: float, weight: str = "normal"):
         family, w = self.fonts.get(weight) or self.fonts["normal"]
@@ -1206,6 +1215,7 @@ class Painter:
 
     def draw(self, v: View) -> None:
         self.c.delete("all")
+        self.hits = []
         if len(self.small) > 150:
             self.small.clear()
         if len(self.big) > 3:
@@ -1223,6 +1233,7 @@ class Painter:
     def black(self) -> None:
         """Nothing but black, behind an AirPlay picture that doesn't cover the whole screen."""
         self.c.delete("all")
+        self.hits = []
         self.c.create_rectangle(0, 0, self.W, self.H, fill="#000000", outline="")
 
     def card_boxes(self, n: int) -> list[tuple[int, int, int, int]]:
@@ -1254,6 +1265,8 @@ class Painter:
         self.text(cx, p(190), v.clock, 200, TEXT, "light", anchor="n")
         self.status_capsule(cx, p(488), v)
         for b, card in zip(boxes, v.cards):
+            if card.icon in ("moonlight", "dvd"):
+                self.hit(*b, ("key", card.icon[0]))     # a click on the card: like pressing M or D
             self.card(b, card, pad, icon_px)
         y = p(1352)
         self.text(p(140), y, v.footer, 25, MUTED, anchor="w")
@@ -1285,16 +1298,27 @@ class Painter:
         y = y1 + pad + icon_px + p(42)
         badge = p(46)
         indent = badge + p(20)
+        host = None                                     # Moonlight: (its number, where it starts)
+
+        def host_ends(bottom) -> None:                  # a click on a computer presses its number
+            if host and card.icon == "moonlight" and host[0].isdigit():
+                self.hit(x, host[1] - p(8), x + inner, bottom + p(8), ("key", host[0]))
         for ln in card.lines:
             if ln.number:
+                host_ends(y - p(ln.gap))
+                host = (ln.number, y)
                 self.pill(x, y, x + badge, y + badge, p(12), BADGE)
                 self.text(x + badge / 2, y + badge / 2, ln.number, 23, TEXT, "semibold", anchor="center")
                 t = self.text(x + indent, y + p(5), ln.text, ln.size, ln.color, ln.weight, width=inner - indent)
                 y = max(self.bottom(t), y + badge) + p(ln.gap)
             else:
+                if host and not ln.indent:              # past the computer's own lines
+                    host_ends(y)
+                    host = None
                 lx = x + (indent if ln.indent else 0)
                 t = self.text(lx, y, ln.text, ln.size, ln.color, ln.weight, width=inner - (lx - x))
                 y = self.bottom(t) + p(ln.gap)
+        host_ends(y)
         sy = y2 - pad - p(12)
         self.dot(x + p(9), sy, p(9), card.status_color)
         self.text(x + p(30), sy, card.status, 28, TEXT, "medium", anchor="w")
@@ -1311,6 +1335,8 @@ class Painter:
         total = sum(k + gap_in + lw for _, _, k, lw in parts) + gap_out * (len(parts) - 1)
         x = (right - total) if right is not None else (center - total / 2)
         for key, label, kw_, lw in parts:
+            if desktop.hint_key(key):
+                self.hit(x - p(8), y - p(28), x + kw_ + gap_in + lw + p(8), y + p(28), ("key", desktop.hint_key(key)))
             self.pill(x, y - p(22), x + kw_, y + p(22), p(10), KEYCAP, **kw)
             self.text(x + kw_ / 2, y, key, 23, TEXT, "semibold", anchor="center", **kw)
             self.text(x + kw_ + gap_in, y, label, 25, MUTED, anchor="w", **kw)
@@ -1336,6 +1362,7 @@ class Painter:
 
     def page(self, pn: Panel) -> None:
         c, p, W, H = self.c, self.p, self.W, self.H
+        mark = len(self.hits)
         if self.art:
             self.image(0, 0, ("dim",), self.art.dimmed, big=True)
         else:
@@ -1393,6 +1420,8 @@ class Painter:
         oy = round((H - height) / 2)
         c.move("pn", 0, oy)
         box = (round(x1), oy, round(x1 + pw), oy + round(height))
+        self.hits[mark:] = [(hx1, hy1 + oy, hx2, hy2 + oy, act) for hx1, hy1, hx2, hy2, act in self.hits[mark:]]
+        self.hits.insert(mark, (*box, ("window",)))
         r = p(36)
         if self.art:
             m = Art.panel_margin(r)
@@ -1407,6 +1436,7 @@ class Painter:
         bx = x + (inner - bw) / 2
         for i, row in enumerate(pn.rows):
             sel = i == pn.selected
+            self.hit(bx, y, bx + bw, y + bh, ("button", i))
             self.pill(bx, y, bx + bw, y + bh, p(20), SELECT if sel else BUTTON, tags="pn")
             self.text(bx + bw / 2, y + bh / 2, row.label, 31, TEXT, "medium" if sel else "normal",
                       anchor="center", tags="pn")
@@ -1424,6 +1454,7 @@ class Painter:
         for j, row in enumerate(shown):
             i = top + j
             ry = y + j * rh
+            self.hit(x, ry, x + inner, ry + rh, ("row", i))
             sel = i == pn.selected
             if sel:
                 self.pill(x + p(6), ry + p(5), x + inner - p(6), ry + rh - p(5), p(18), SELECT, tags="pn")
@@ -1438,8 +1469,10 @@ class Painter:
                 self.text(vx, ry + rh / 2, row.value, 29, TEXT if sel else MUTED, anchor="e", tags="pn")
         if top > 0:
             self.text(x + inner / 2, y - p(8), "\u25b2", 18, DIM, anchor="s", tags="pn")
+            self.hit(x + inner / 2 - p(60), y - p(34), x + inner / 2 + p(60), y, ("scroll", -1))
         if top + len(shown) < n:
             self.text(x + inner / 2, y + h + p(6), "\u25bc", 18, DIM, anchor="n", tags="pn")
+            self.hit(x + inner / 2 - p(60), y + h, x + inner / 2 + p(60), y + h + p(34), ("scroll", 1))
         return y + h
 
 
@@ -1669,6 +1702,11 @@ def demo_wifi() -> list[WifiNet]:
 
 # ---------------------------------------------------------------------------
 # Pages: what's drawn over the standby screen, and what keys do there
+
+def fake_key(keysym: str):
+    """A key press made by a mouse click, for the pages' key handlers."""
+    return types.SimpleNamespace(keysym=keysym, char=keysym if len(keysym) == 1 else "", state=0)
+
 
 class Page:
     kind = ""
@@ -1909,6 +1947,8 @@ class SettingsPage(Page):
                 app.check_for_updates()
             elif item == "about":
                 app.open_stats()
+            elif item == "fan_speeds":
+                app.show_fans()
             elif item == "setup":
                 app.close(self)
                 app.open(SetupPage())
@@ -2279,6 +2319,12 @@ class App:
         self.version = read_version()
         self.fans_read: tuple[float, str | None] = (-1e9, None)
         self.dock_sel = 0                          # iDisplay: the dock's chosen app
+        self.dock_hover: int | None = None         # ...and the one under the mouse pointer
+        self.dragging: tuple | None = None         # the volume slider, while the mouse button is down
+        self.drag_sent = 0.0
+        self.cursor = "none"
+        self.pointer_seen = -1e9                   # when the mouse last moved
+        self.apple: bool | None = None             # an Apple computer (so it has an SMC for its fans)
         self.music = nowplaying.NowPlaying(STATE_DIR / "uxplay.log", STATE_DIR / "airplay-cover",
                                            STATE_DIR / "airplay-remote")
         self.iplay_closed: tuple | None = None    # the song whose Now Playing was closed: not again
@@ -2312,6 +2358,14 @@ class App:
             self.pages.append(SetupPage())
 
         root.bind("<KeyPress>", self.on_key)
+        # The mouse: it wakes the screen; in the iDisplay style it also clicks, points and scrolls
+        self.canvas.bind("<Button-1>", self.on_click)
+        self.canvas.bind("<B1-Motion>", self.on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self.on_release)
+        self.canvas.bind("<Motion>", self.on_motion)
+        self.canvas.bind("<Button-4>", lambda e: self.on_wheel(-1))
+        self.canvas.bind("<Button-5>", lambda e: self.on_wheel(1))
+        self.canvas.bind("<MouseWheel>", lambda e: self.on_wheel(-1 if getattr(e, "delta", 0) > 0 else 1))
         root.protocol("WM_DELETE_WINDOW", self.quit)
         signal.signal(signal.SIGTERM, lambda *_: root.after(0, self.quit))
         signal.signal(signal.SIGINT, lambda *_: root.after(0, self.quit))
@@ -2336,6 +2390,8 @@ class App:
 
     def update(self) -> None:
         now = time.monotonic()
+        if self.cursor != "none" and now - self.pointer_seen > 3 and not self.dragging:
+            self.pointer(False)
 
         # Keep the AirPlay receiver running
         if self.airplay_on and self.uxplay_ok and not self.demo:
@@ -2465,8 +2521,8 @@ class App:
         disc = (self.disc_title or "") if self.dvd_enabled() and self.disc in ("disc", "audio") else None
         now = time.monotonic()
         splash = (now * 1.1) % 1.0 if now < self.splash_until else None
-        return make_desk(v, product=self.product, selected=self.dock_sel, running=tuple(running), links=self.links,
-                         ssid=self.scanner.ssid, disc=disc, splash=splash)
+        return make_desk(v, product=self.product, selected=self.dock_sel, running=tuple(running), disc=disc,
+                         splash=splash, hover=self.dock_hover)
 
     def animate_splash(self) -> None:
         self.redraw()
@@ -2485,6 +2541,104 @@ class App:
         else:
             return False
         return True
+
+    # -- the mouse ---------------------------------------------------------
+    # The painter notes what a click does where (Painter.hits). A click on a row or a button chooses it
+    # and presses Enter; a click on a key hint presses that key; the wheel moves up and down a list.
+
+    def pointer(self, on: bool) -> None:
+        """Show the arrow while the mouse is in use; it hides again when the mouse is still or a key is pressed."""
+        want = "left_ptr" if on else "none"
+        if on:
+            self.pointer_seen = time.monotonic()
+        if want != self.cursor:
+            self.cursor = want
+            try:
+                self.canvas.configure(cursor=want)
+            except Exception:  # noqa: BLE001  (an old Tk without that cursor)
+                pass
+
+    def mouse_used(self) -> bool:
+        """The mouse was moved or clicked. False if that only woke the screen."""
+        was_blank = self.blanked
+        self.activity()
+        self.pointer(True)
+        return not was_blank
+
+    def on_motion(self, event) -> None:
+        if not self.mouse_used():
+            return
+        act = self.painter.hit_at(event.x, event.y)
+        hover = act[1] if act and act[0] == "dock" else None
+        if hover != self.dock_hover:
+            self.dock_hover = hover
+            self.redraw()
+
+    def on_click(self, event) -> None:
+        if not self.mouse_used():
+            return
+        self.splash_until = 0.0
+        act = self.painter.hit_at(event.x, event.y)
+        if act is not None:
+            self.click(act, event.x)
+        self.redraw()
+
+    def click(self, act: tuple, x: float = 0.0) -> None:
+        what = act[0]
+        page = self.pages[-1] if self.pages else None
+        if what == "key":
+            self.handle_key(fake_key(act[1]))
+        elif what == "dock":
+            if isinstance(page, (SetupPage, Busy)):
+                return                  # finish the set-up first
+            self.dock_sel = act[1]
+            self.pages = []             # like the keys: one app's window at a time
+            self.open_app(desktop.APPS[act[1]][0])
+        elif what == "disc" and page is None:
+            self.open_app("dvd")
+        elif what in ("row", "button") and page is not None and hasattr(page, "sel"):
+            page.sel = act[1]
+            page.key(self, fake_key("Return"), "select")
+        elif what == "media" and isinstance(page, NowPlayingPage):
+            page.sel = act[1]
+            page.key(self, fake_key("Return"), "select")
+        elif what == "scroll" and page is not None:
+            page.key(self, fake_key("Down" if act[1] > 0 else "Up"), "down" if act[1] > 0 else "up")
+        elif what == "volume":
+            self.dragging = act
+            self.drag_volume(x, final=False)
+
+    def on_drag(self, event) -> None:
+        if self.dragging:
+            self.pointer(True)
+            self.drag_volume(event.x, final=False)
+            self.redraw()
+
+    def on_release(self, event) -> None:
+        if self.dragging:
+            self.drag_volume(event.x, final=True)
+            self.dragging = None
+            self.redraw()
+
+    def drag_volume(self, x: float, final: bool) -> None:
+        """The volume slider in Now Playing follows the mouse."""
+        _, x1, x2 = self.dragging
+        level = max(0.0, min(1.0, (x - x1) / max(1, x2 - x1)))
+        self.volume_level = level
+        now = time.monotonic()
+        if self.demo or (not final and now - self.drag_sent < 0.08):
+            return
+        self.drag_sent = now
+        got = dvdplayer.set_volume(level)
+        if final:
+            self.volume_level = got
+
+    def on_wheel(self, step: int) -> None:
+        if not self.mouse_used() or not self.pages:
+            return
+        page = self.pages[-1]
+        page.key(self, fake_key("Down" if step > 0 else "Up"), "down" if step > 0 else "up")
+        self.redraw()
 
     def open_app(self, kind: str) -> None:
         if kind == "airplay":
@@ -2804,14 +2958,31 @@ class App:
         return self.drive is not None and self.cfg["dvd"].getboolean("enabled")
 
     def fan_speeds(self) -> str | None:
-        """The fans' speeds for the settings page (read at most every few seconds); None without Apple fans."""
+        """The fans' speeds for the settings page (read at most every few seconds): "" when an Apple computer's
+        fans can't be found, None on other computers."""
         if self.demo:
             return "CPU 940 \u00b7 Drive 1100 \u00b7 DVD 1200 rpm"
         now = time.monotonic()
         if now - self.fans_read[0] > 3:
+            if self.apple is None:
+                self.apple = fans.is_apple()
             text = fans.fan_speeds()
-            self.fans_read = (now, text if text else None)
+            self.fans_read = (now, text if text or self.apple else None)
         return self.fans_read[1]
+
+    def show_fans(self) -> None:
+        """Settings -> Fan speeds: what the fan service is doing, the temperatures and each fan."""
+        if self.demo:
+            lines = ["ReScreen is keeping the hard drive fan quiet (1100 rpm).", "",
+                     "Temperatures: drive 38 \u00b0C, processor 45 \u00b0C, graphics chip 60 \u00b0C",
+                     "Fan 1 (ODD): 1200 rpm", "Fan 2 (HDD): 1100 rpm, controlled by ReScreen", "Fan 3 (CPU): 940 rpm"]
+        else:
+            smc = fans.find_smc()
+            lines = [fans.describe_status(fans.read_status()), ""]
+            lines += fans.status(smc, sensors=False).splitlines()
+            if smc is None:
+                lines += ["", "If this stays, the fan log helps: /var/log/rescreen-fans.log"]
+        self.open(message("Fans", lines, icon="settings"))
 
     def dvd_info(self) -> DvdInfo | None:
         if not self.dvd_enabled():
@@ -3150,8 +3321,13 @@ class App:
     def on_key(self, event) -> None:
         was_blank = self.blanked
         self.activity()
+        self.pointer(False)             # typing hides the mouse pointer...
+        self.dock_hover = None          # ...and shows the keys' choice in the dock again
         if was_blank:
             return                      # the first key only wakes the screen
+        self.handle_key(event)
+
+    def handle_key(self, event) -> None:
         self.splash_until = 0.0         # a key ends the loading screen
         if self.pages:
             self.pages[-1].key(self, event, nav_action(event.keysym))

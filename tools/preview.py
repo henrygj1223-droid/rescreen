@@ -388,7 +388,7 @@ def page_for(screen: str, app: FakeApp):
     if screen == "schedule":
         shown = []
         app.open = shown.append
-        home.App.schedule_menu(app, "3.1")
+        home.App.schedule_menu(app, "3.2")
         return shown[-1]
     if screen == "update":
         app.pages = []
@@ -423,7 +423,6 @@ def make(width: int, height: int, screen: str = "standby", toast: str = "", leve
         view.panel.app = getattr(page, "app", "")
     if style == "idisplay" or screen == "splash":
         view.desk = home.make_desk(view, product="iDisplay", selected=selected, running=("airplay",),
-                                   links=home.demo_links(), ssid="Home Network",
                                    disc="Planet Earth" if screen == "standby-disc" else None,
                                    splash=0.25 if screen == "splash" else None)
     canvas = SvgCanvas(width, height)

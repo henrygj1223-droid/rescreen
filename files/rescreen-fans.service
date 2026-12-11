@@ -2,9 +2,9 @@
 Description=ReScreen fan control (keeps the hard drive fan quiet)
 Documentation=https://github.com/henrygj1223-droid/rescreen
 After=systemd-modules-load.service
-# If it keeps failing, stop trying: the fans stay with the iMac's own control.
-StartLimitIntervalSec=900
-StartLimitBurst=4
+# fans.py itself keeps looking for a missing driver or thermometer. If it ever fails, systemd starts
+# it again 30 seconds later, however often that happens; meanwhile the fans are the iMac's own.
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify

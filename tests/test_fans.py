@@ -19,10 +19,23 @@ RANGES = {"ODD": (1100, 2400), "HDD": (1100, 6300), "CPU": (940, 2700)}
 class Imac:
     """A pretend iMac: applesmc's fan files and the hwmon thermometers, in a temporary folder."""
 
-    def __init__(self, root: Path, drive=38, cpu=45, gpu=60, labels=("ODD", "HDD", "CPU"), drivetemp=True):
+    def __init__(self, root: Path, drive=38, cpu=45, gpu=60, labels=("ODD", "HDD", "CPU"), drivetemp=True,
+                 rotational=1):
+        self.root = root
         self.smc = root / "applesmc.768"
         self.hwmon = root / "hwmon"
         self.conf = root / "rescreen.conf"
+        self.dmi = root / "dmi"
+        self.block = root / "block"
+        self.loaded: list[str] = []
+        self.on_load = None
+        self.dmi.mkdir()
+        (self.dmi / "sys_vendor").write_text("Apple Inc.\n")
+        (self.dmi / "product_name").write_text("iMac12,1\n")
+        for name, rot, removable in (("sda", rotational, 0), ("sr0", 1, 1)):
+            (self.block / name / "queue").mkdir(parents=True)
+            (self.block / name / "queue" / "rotational").write_text(f"{rot}\n")
+            (self.block / name / "removable").write_text(f"{removable}\n")
         self.smc.mkdir()
         for n, label in enumerate(labels, 1):
             lo, hi = RANGES.get(label, (1000, 3000))
@@ -60,10 +73,23 @@ class Imac:
                 if each:
                     each(len(seen))
             now[0] += s
+        def load(name):
+            self.loaded.append(name)
+            if self.on_load:
+                self.on_load(name)
+            return ""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = fans.run(self.smc, self.hwmon, self.conf, sleep=sleep, clock=lambda: now[0], checks=checks)
+            code = fans.run(self.smc, self.hwmon, self.conf, sleep=sleep, clock=lambda: now[0], checks=checks,
+                            dmi=self.dmi, block=self.block, load=load,
+                            kernel=lambda word: [f"[    4.2] {word}: probe of {word}.768 failed with error -5"])
         return code, seen, out.getvalue()
+
+    def add_drivetemp(self, value=40) -> None:
+        d = self.hwmon / "hwmon9"
+        d.mkdir()
+        (d / "name").write_text("drivetemp\n")
+        (d / "temp1_input").write_text(f"{value * 1000}\n")
 
 
 class Base(unittest.TestCase):
@@ -71,9 +97,9 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        saved = fans.LOG
-        fans.LOG = self.root / "fans.log"
-        self.addCleanup(setattr, fans, "LOG", saved)
+        saved = fans.LOG, fans.STATUS
+        fans.LOG, fans.STATUS = self.root / "fans.log", self.root / "fans.status"
+        self.addCleanup(lambda: (setattr(fans, "LOG", saved[0]), setattr(fans, "STATUS", saved[1])))
 
     def imac(self, **kw) -> Imac:
         d = self.root / f"imac{len(list(self.root.glob('imac*')))}"
@@ -189,6 +215,9 @@ class Service(Base):
         self.assertIn("ReScreen's control (drive 38", out)
         self.assertIn("SMC sensors: TA0P 30, TG0D 61, TH0O 0", out)
         self.assertIn("Fan 2 (HDD): 6300 rpm, 1100-6300 rpm, controlled by ReScreen", fans.LOG.read_text())
+        st = fans.read_status()
+        self.assertEqual((st["state"], st["rpm"]), ("quiet", 1100))
+        self.assertEqual(fans.describe_status(st), "ReScreen is keeping the hard drive fan quiet (1100 rpm).")
 
     def test_gives_the_fan_back_when_hot(self):
         m = self.imac()
@@ -205,11 +234,46 @@ class Service(Base):
         self.assertIn("Fans setting", out)
 
     def test_leaves_the_fans_alone_without_a_drive_temperature(self):
-        m = self.imac(drivetemp=False)
-        code, seen, out = m.run(3)
+        m = self.imac(drivetemp=False)                              # a spinning disk with no thermometer
+        code, seen, out = m.run(40)
         self.assertEqual((code, seen), (0, []))
-        self.assertIn("doesn't report its temperature", out)
+        self.assertEqual(m.loaded, ["drivetemp"])                   # it asked for the driver, once
+        self.assertIn("Asked the kernel to load the drivetemp driver", out)
+        self.assertIn("because the drive doesn't report its temperature. ReScreen looks again", out)
+        self.assertEqual(out.count("looks again"), 1)               # said once, not every 30 seconds
         self.assertEqual(m.fan(2, "manual"), "0")
+        self.assertEqual(fans.read_status()["state"], "waiting")
+
+    def test_the_thermometer_turns_up_later(self):
+        m = self.imac(drivetemp=False)
+        m.on_load = lambda name: m.add_drivetemp(40)                # loading drivetemp makes it appear
+        code, seen, out = m.run(34)
+        self.assertEqual(seen[-1], ("1", "1100"))
+        self.assertIn("ReScreen's control (drive 40", out)
+
+    def test_a_solid_state_drive_without_a_thermometer(self):
+        m = self.imac(drivetemp=False, rotational=0)
+        code, seen, out = m.run(40)
+        self.assertEqual(seen[-1], ("1", "1100"))                   # quiet: the fan follows the processor
+        self.assertIn("it's solid-state", out)
+
+    def test_the_fan_driver_turns_up_later(self):
+        m = self.imac()
+        hidden = m.root / "hidden"
+        m.smc.rename(hidden)                                        # applesmc isn't loaded
+        m.on_load = lambda name: hidden.rename(m.smc) if name == "applesmc" else None
+        code, seen, out = m.run(34)
+        self.assertEqual(m.loaded, ["applesmc"])
+        self.assertIn("kernel: [    4.2] applesmc: probe", out)     # what the kernel said, in the log
+        self.assertEqual(seen[-1], ("1", "1100"))
+
+    def test_waits_for_a_missing_fan_driver(self):
+        m = self.imac()
+        m.smc.rename(m.root / "hidden")
+        code, seen, out = m.run(40)
+        self.assertEqual((code, seen), (0, []))
+        self.assertIn("the iMac's fan controller (applesmc) isn't there", out)
+        self.assertIn("looks again every 30 seconds", fans.describe_status(fans.read_status()))
 
     def test_leaves_the_fans_alone_without_a_drive_fan(self):
         m = self.imac(labels=("ODD", "CPU"))
@@ -222,7 +286,8 @@ class Service(Base):
         with contextlib.redirect_stdout(out):
             now = [0.0]
             code = fans.run(self.root / "no-smc", self.root / "no-hwmon", self.root / "conf",
-                            sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0], checks=1)
+                            sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0], checks=1,
+                            dmi=self.root / "no-dmi")
         self.assertEqual(code, 0)
         self.assertIn("nothing to do", out.getvalue())
 
@@ -231,9 +296,21 @@ class Service(Base):
         (m.smc / "fan2_output").unlink()
         (m.smc / "fan2_output").mkdir()                             # can't be written
         code, seen, out = m.run(3)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(m.fan(2, "manual"), "0")
         self.assertIn("Couldn't set the hard drive fan", out)
+        self.assertEqual(out.count("Couldn't set"), 1)              # tries again, quietly
+        self.assertEqual(fans.read_status()["state"], "waiting")
+
+    def test_what_kind_of_computer(self):
+        m = self.imac(rotational=0)
+        self.assertTrue(fans.is_apple(m.dmi))
+        self.assertFalse(fans.is_apple(self.root / "nothing"))
+        self.assertTrue(fans.solid_state(m.block))                  # the DVD drive doesn't count
+        (m.block / "sda" / "queue" / "rotational").write_text("1\n")
+        self.assertFalse(fans.solid_state(m.block))
+        self.assertFalse(fans.solid_state(self.root / "nothing"))
+        self.assertIn("isn't running", fans.describe_status(None))
 
 
 class SettingsPage(unittest.TestCase):
@@ -250,7 +327,10 @@ class SettingsPage(unittest.TestCase):
         self.assertEqual(rows["fan_speeds"].value, "CPU 940 rpm")
         rows = dict(home.settings_items(self.cfg("[fans]\nmode = auto\n"), ssid="", has_dvd=False, fan_speeds=""))
         self.assertEqual(rows["fans"].value, "The iMac's own")
-        self.assertEqual(rows["fan_speeds"].value, "Unknown")
+        self.assertEqual(rows["fan_speeds"].value, "Not found")          # an iMac whose fans can't be found
+        ids = [i for i, _ in home.settings_items(self.cfg(), ssid="", has_dvd=True, fan_speeds="")]
+        self.assertLess(ids.index("fan_speeds"), 8)                     # shows without scrolling
+        self.assertTrue(rows["fan_speeds"].chevron)                     # choosing it explains
 
     def test_change(self):
         self.assertEqual(home.cycle_setting(self.cfg(), "fans", 1), ("fans", "mode", "auto"))
