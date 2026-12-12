@@ -181,8 +181,10 @@ def port_user(ioports: Path = IOPORTS) -> str:
         if not m:
             continue
         start, end, name = int(m.group(1), 16), int(m.group(2), 16), m.group(3).strip()
-        # Skip the bus's whole window and the firmware's reservations: drivers share those.
-        if name.startswith(("PCI Bus", "pnp ", "ACPI")) or end - start > 0xFF:
+        # Skip the bus's whole window and the firmware's reservations: drivers share those. That includes the SMC's
+        # own entry, named after its ACPI device (APP0001:00 on the friend's iMac), which applesmc's ports go inside.
+        if (name.startswith(("PCI Bus", "pnp ", "ACPI")) or end - start > 0xFF
+                or re.fullmatch(r"[A-Z]{3,4}[0-9A-F]{4}:\d+", name)):
             continue
         if start <= SMC_PORTS[1] and end >= SMC_PORTS[0]:
             return name
@@ -196,15 +198,15 @@ SMC_RESET = ("Resetting the fan chip usually fixes that: turn the iMac off, unpl
 def explain_smc(said: str, kernel: list[str], loaded: bool, ports: str) -> tuple[str, str]:
     """Why applesmc isn't there, in words, from what modprobe and the kernel said: (why, what to do)."""
     text = " ".join(kernel[-4:] + [said]).lower()
-    if ports and ports != "applesmc":
-        return f"another driver ({ports}) is using the fan chip's connection", ""
+    other = ports if ports and ports != "applesmc" else ""
+    if "ret=-6" in text or (other and not text.strip()):
+        # applesmc couldn't have the SMC's ports (-6), or it said nothing and someone else has them.
+        return f"another driver{f' ({other})' if other else ''} is using the fan chip's connection", ""
     if "not found in directory" in text or "module applesmc not found" in text:
         return ("the fan driver isn't there for the Linux that's running",
                 "Restarting the iMac usually fixes that.")
     if "supported laptop not found" in text or "ret=-19" in text:
         return "Linux doesn't recognise this iMac as a Mac", ""
-    if "ret=-6" in text:
-        return "another driver is using the fan chip's connection", ""
     if re.search(r"\bfail|ret=-(5|110|16)\b|input/output error|timed out", text):
         return "the iMac's fan chip (its SMC) isn't answering", SMC_RESET
     if loaded:

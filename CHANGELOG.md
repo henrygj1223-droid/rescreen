@@ -1,5 +1,15 @@
 # Changes
 
+## 3.4 (12 December 2026)
+
+- **Fans: the right reason on the *Fan speeds* page.** On the friend's iMac, 3.3's page said *another
+  driver (APP0001:00) is using the fan chip's connection*. APP0001:00 is the SMC's own ACPI device,
+  whose entry in `/proc/ioports` holds applesmc's ports, not another driver. The kernel had said
+  `#KEY: read data[0] fail` and `driver init failed (ret=-5)` after 61 seconds: the SMC took the
+  command but never answered. `port_user` now skips ACPI device entries, and `explain_smc` puts the
+  kernel's own words first, blaming the ports only for `ret=-6` or when the kernel said nothing. The
+  page now says the fan chip isn't answering and how to reset it.
+
 ## 3.3 (12 December 2026)
 
 - **Fans: the fan service no longer gets restarted while it waits for the driver.** On the friend's

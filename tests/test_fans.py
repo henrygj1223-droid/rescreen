@@ -353,12 +353,19 @@ class Service(Base):
                       e("modprobe: FATAL: Module applesmc not found in directory /lib/modules/6.12", [], False, "")[0])
         self.assertIn("doesn't recognise", e("", ["applesmc: supported laptop not found!"], False, "")[0])
         self.assertIn("another driver (it87)", e("", [], False, "it87")[0])
+        self.assertIn("another driver (it87)", e("", ["applesmc: driver init failed (ret=-6)!"], False, "it87")[0])
+        # The friend's iMac (3.3): the SMC took the command but never answered, 100 times over.
+        said = ["applesmc: #KEY: read data[0] fail", "applesmc: driver init failed (ret=-5)!"]
+        self.assertEqual(e("modprobe: ERROR: could not insert 'applesmc': Input/output error", said, False,
+                           "APP0001:00"), ("the iMac's fan chip (its SMC) isn't answering", fans.SMC_RESET))
         self.assertIn("found no fans", e("", [], True, "")[0])
         self.assertIn("isn't there", e("", [], False, "")[0])
         ports = self.root / "ioports"
         ports.write_text("0000-0cf7 : PCI Bus 0000:00\n  0300-031f : pnp 00:05\n    0300-031f : applesmc\n")
         self.assertEqual(fans.port_user(ports), "applesmc")
         ports.write_text("0000-0cf7 : PCI Bus 0000:00\n  0290-029f : pnp 00:05\n")
+        self.assertEqual(fans.port_user(ports), "")
+        ports.write_text("0000-0cf7 : PCI Bus 0000:00\n  0300-031f : APP0001:00\n")    # the SMC's own entry
         self.assertEqual(fans.port_user(ports), "")
 
     def test_leaves_the_fans_alone_without_a_drive_fan(self):
