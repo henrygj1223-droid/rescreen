@@ -1,5 +1,17 @@
 # Changes
 
+## 3.3 (12 December 2026)
+
+- **Fans: the fan service no longer gets restarted while it waits for the driver.** On the friend's
+  iMac, 3.2's *Fan speeds* page kept saying the fan control *is starting*. When the SMC doesn't
+  answer, `applesmc` retries it for a minute or more before giving up, and `fans.py` waited for
+  `modprobe` without telling systemd's watchdog (60 seconds) it was alive. systemd killed it and
+  started it again, over and over, so it never got to say why. Now `modprobe` runs in a thread of its
+  own (up to 10 minutes), the service keeps the watchdog fed, and the page says what's happening: it's
+  asking Linux for the driver, then, after 20 seconds, that the fan chip isn't answering, with how to
+  reset it. A load that fails slowly counts as the SMC not answering. The installer no longer waits
+  for `applesmc` during an update (`fans.py` loads it).
+
 ## 3.2 (12 December 2026)
 
 - **Fans: why the fan driver won't start, on the screen.** On the friend's iMac, 3.1's Settings showed

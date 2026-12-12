@@ -373,7 +373,8 @@ whenever the service stops, crashes or hangs (systemd runs `fans.py --release` a
 watchdog catches a hang). The processor and DVD drive fans are never touched.
 
 If the fan driver (`applesmc`) or the drive's thermometer (`drivetemp`) is missing a minute after
-startup, the service runs `modprobe` for it (and again every 5 minutes), copies the kernel's messages
+startup, the service runs `modprobe` for it in the background (and again every 5 minutes: a silent SMC
+keeps `applesmc` trying for minutes, and the service must keep answering systemd's watchdog), copies the kernel's messages
 about it into the log, and looks again every 30 seconds; it only stops for good on a computer that
 isn't an Apple one. For a missing `applesmc` it also works out why (the SMC not answering, the driver
 missing for the running kernel, another driver on the SMC's ports) and shows that, with what to do,
@@ -391,7 +392,7 @@ version, and which reported problems it fixes, is in [CHANGELOG.md](CHANGELOG.md
 doesn't work, the logs above say what happened.
 
 Every change is also checked on a normal Linux PC:
-- `python3 -m unittest discover tests`: 146 tests. They cover the parsers, the settings file, the
+- `python3 -m unittest discover tests`: 148 tests. They cover the parsers, the settings file, the
   pages and their keys (in both styles), the drive and disc checks, ejecting, the DVD player's keys, how the AirPlay
   picture is made to fill the screen, the updater, Check for updates and scheduled updates, the fan control on a pretend
   iMac (its fan and temperature files, including hot, unreadable and missing ones), Now Playing (UxPlay's song lines,

@@ -394,7 +394,9 @@ systemctl enable avahi-daemon rescreen-firstboot.service rescreen-update.timer r
     rescreen-style.path >/dev/null
 if [ "$IN_INSTALLER" != 1 ]; then
     systemctl start rescreen-update.timer >/dev/null 2>&1 || true
-    modprobe -a applesmc drivetemp >/dev/null 2>&1 || true
+    # (not applesmc: if the iMac's fan chip doesn't answer, loading it takes minutes; fans.py asks for it,
+    # in the background)
+    modprobe drivetemp >/dev/null 2>&1 || true
     # restart: an update brings a new fans.py. It gives the fans back to the iMac while it restarts.
     # (reset-failed: an older version could give up after failing a few times.)
     systemctl reset-failed rescreen-fans.service >/dev/null 2>&1 || true

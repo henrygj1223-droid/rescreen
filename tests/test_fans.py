@@ -4,6 +4,7 @@ import contextlib
 import io
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -30,6 +31,9 @@ class Imac:
         self.loaded: list[str] = []
         self.on_load = None
         self.said = ""                                               # what modprobe says
+        self.load_takes = 0                                          # seconds the pretend modprobe takes
+        self.gate = None                                             # or it waits for this Event
+        self.on_sleep = None
         self.kernel_lines = lambda word: [f"[    4.2] {word}: probe of {word}.768 failed with error -5"]
         self.modules = root / "modules"                              # /sys/module: the loaded drivers
         self.modules.mkdir()
@@ -79,8 +83,14 @@ class Imac:
                 if each:
                     each(len(seen))
             now[0] += s
+            if self.on_sleep:
+                self.on_sleep(now[0])
+
         def load(name, fresh=False):
             self.loaded.append(name + (" afresh" if fresh else ""))
+            if self.gate is not None:
+                self.gate.wait(10)
+            now[0] += self.load_takes
             if self.on_load:
                 self.on_load(name)
             return self.said
@@ -292,6 +302,41 @@ class Service(Base):
         self.assertIn("unplug its power cord", " ".join(lines))
         self.assertIn("What Linux said:", lines)
         self.assertIn("Fans: not found (the applesmc driver isn't running).", lines)
+
+    def test_a_fan_chip_that_doesnt_answer(self):
+        m = self.imac()
+        m.smc.rename(m.root / "hidden")
+        m.kernel_lines = lambda word: []                            # applesmc says nothing until it gives up
+        m.load_takes = 150                                          # ...after minutes of trying
+        code, seen, out = m.run(40)
+        st = fans.read_status()
+        self.assertIn("fan chip (its SMC) isn't answering", st["why"])
+        self.assertEqual(st["advice"], fans.SMC_RESET)
+        self.assertIn("(Linux tried for 150 seconds.)", st["kernel"])
+        self.assertIn("(after 150 seconds)", out)
+
+    def test_keeps_saying_its_alive_while_the_driver_loads(self):
+        m = self.imac()
+        m.smc.rename(m.root / "hidden")
+        m.gate = threading.Event()
+        said = []
+
+        def look(now):                                              # while modprobe is still at it
+            if now > 100 and not m.gate.is_set():
+                said.append(fans.read_status())
+                m.gate.set()
+        m.on_sleep = look
+        notes = []
+        saved = fans.notify
+        fans.notify = notes.append
+        try:
+            m.run(80)
+        finally:
+            fans.notify = saved
+            m.gate.set()
+        self.assertIn("Linux has been waiting for it for 1 minute", said[0]["why"])
+        self.assertEqual(said[0]["advice"], fans.SMC_RESET)
+        self.assertGreater(notes.count("WATCHDOG=1"), 40)           # systemd heard from it all along
 
     def test_asks_for_the_driver_again_later(self):
         m = self.imac()
