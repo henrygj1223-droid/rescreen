@@ -10,7 +10,7 @@ differ slightly from the real screen.
     python3 tools/preview.py out.svg [--size 2560x1440] [--screen NAME] [--toast TEXT]
 
 Screens: standby, standby-disc, standby-nodvd, settings, settings-fans, update, setup, setup-name,
-setup-network, setup-done, wifi, password, power, pair, message, nowplaying, stats, airplay-app,
+setup-network, setup-done, wifi, password, power, pair, message, fans-missing, nowplaying, stats, airplay-app,
 moonlight-app, dvd-app, schedule, splash. --style idisplay draws them in the iDisplay style.
 """
 
@@ -327,7 +327,7 @@ class FakeApp:
 
 SCREENS = ["standby", "standby-disc", "standby-nodvd", "settings", "settings-fans", "update", "airplay-code",
            "airplay-code-type", "setup", "setup-name", "setup-network",
-           "setup-done", "wifi", "password", "power", "pair", "message",
+           "setup-done", "wifi", "password", "power", "pair", "message", "fans-missing",
            "nowplaying", "stats", "airplay-app", "moonlight-app", "dvd-app", "schedule", "splash"]
 
 
@@ -360,6 +360,11 @@ def page_for(screen: str, app: FakeApp):
                            icon="power")
     if screen == "pair":
         return home.PairPage(home.Host("MacBook-Air", "169.254.88.12"), "4817")
+    if screen == "fans-missing":
+        st = {"state": "waiting", "why": "the iMac's fan chip (its SMC) isn't answering", "advice": home.fans.SMC_RESET,
+              "kernel": ["applesmc: send_byte(0x10, 0x0300) fail: 0x40", "applesmc: driver init failed (ret=-5)!",
+                         "modprobe: ERROR: could not insert 'applesmc': Input/output error"]}
+        return home.message("Fans", home.fans.page_lines(st, None, Path("/nonexistent")), icon="settings")
     if screen == "message":
         return home.message("Couldn't play this disc",
                             ["The disc may be scratched or dirty, or not a DVD film.",

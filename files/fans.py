@@ -58,11 +58,15 @@ LOG_MAX = 512 * 1024
 STATUS = Path("/run/rescreen-fans.status")
 DMI = Path("/sys/class/dmi/id")
 BLOCK = Path("/sys/block")
+MODULES = Path("/sys/module")
+IOPORTS = Path("/proc/ioports")
+SMC_PORTS = (0x300, 0x31F)  # where applesmc talks to the SMC
 
 CHECK_SECONDS = 3
 SUMMARY_SECONDS = 30 * 60
 WAIT_SECONDS = 60           # at startup, for the drivers to appear
 RETRY_SECONDS = 30          # after that, how often it looks again for what's missing
+RELOAD_SECONDS = 300        # how often it asks the kernel again for a missing driver
 
 # °C: (quiet up to, full speed at, back to the SMC at), for each kind of temperature.
 LIMITS = {"drive": (45, 55, 58), "cpu": (75, 88, 92), "gpu": (72, 82, 86)}
@@ -100,11 +104,18 @@ def notify(state: str) -> None:
         s.sendall(state.encode())
 
 
-def set_status(state: str, why: str = "", rpm: int | None = None) -> None:
-    """What the service is doing, for the settings page (which can't read the log):
-    quiet (ReScreen steers the fan), imac (the iMac's own control), waiting, stopped or none."""
+def set_status(state: str, why: str = "", rpm: int | None = None, advice: str = "",
+               kernel: list[str] | None = None) -> None:
+    """What the service is doing, for the settings page (which can't read the log or the kernel's messages):
+    quiet (ReScreen steers the fan), imac (the iMac's own control), waiting, stopped or none; what to do about
+    it, and what the kernel said."""
+    data = {"state": state, "why": why, "rpm": rpm, "time": int(time.time())}
+    if advice:
+        data["advice"] = advice
+    if kernel:
+        data["kernel"] = kernel
     with contextlib.suppress(OSError):
-        STATUS.write_text(json.dumps({"state": state, "why": why, "rpm": rpm, "time": int(time.time())}) + "\n")
+        STATUS.write_text(json.dumps(data) + "\n")
 
 
 def read_status(path: Path | None = None) -> dict | None:
@@ -123,7 +134,7 @@ def describe_status(st: dict | None) -> str:
     if state == "quiet":
         return f"ReScreen is keeping the hard drive fan quiet ({rpm} rpm)."
     if state == "waiting":
-        return f"The iMac runs its fans by itself for now: {why}. ReScreen looks again every 30 seconds."
+        return f"The iMac runs its fans by itself for now, because {why}. ReScreen keeps trying."
     if state == "imac":
         return f"The iMac runs its fans by itself, because {why}."
     if state == "none":
@@ -149,13 +160,68 @@ def solid_state(block: Path = BLOCK) -> bool:
     return bool(spins) and all(s == 0 for s in spins)
 
 
-def load_driver(name: str) -> str:
-    """Ask the kernel to load a driver. Returns "" or what went wrong."""
+def load_driver(name: str, fresh: bool = False) -> str:
+    """Ask the kernel to load a driver; fresh: unload it first, so it starts again. Returns "" or what went wrong."""
     try:
+        if fresh:
+            subprocess.run(["modprobe", "-r", name], capture_output=True, text=True, timeout=60)
         r = subprocess.run(["modprobe", name], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         return str(e)
     return "" if r.returncode == 0 else (r.stderr.strip() or f"exit {r.returncode}")
+
+
+def port_user(ioports: Path = IOPORTS) -> str:
+    """Who holds the SMC's I/O ports, from /proc/ioports (root sees the addresses): "" when nobody does."""
+    for line in (read_text(ioports) or "").splitlines():
+        m = re.match(r"\s*([0-9a-fA-F]+)-([0-9a-fA-F]+)\s*:\s*(.+)", line)
+        if not m:
+            continue
+        start, end, name = int(m.group(1), 16), int(m.group(2), 16), m.group(3).strip()
+        # Skip the bus's whole window and the firmware's reservations: drivers share those.
+        if name.startswith(("PCI Bus", "pnp ", "ACPI")) or end - start > 0xFF:
+            continue
+        if start <= SMC_PORTS[1] and end >= SMC_PORTS[0]:
+            return name
+    return ""
+
+
+SMC_RESET = ("Resetting the fan chip usually fixes that: turn the iMac off, unplug its power cord, wait 15 "
+             "seconds, plug it back in, wait 5 seconds, then turn the iMac on.")
+
+
+def explain_smc(said: str, kernel: list[str], loaded: bool, ports: str) -> tuple[str, str]:
+    """Why applesmc isn't there, in words, from what modprobe and the kernel said: (why, what to do)."""
+    text = " ".join(kernel[-4:] + [said]).lower()
+    if ports and ports != "applesmc":
+        return f"another driver ({ports}) is using the fan chip's connection", ""
+    if "not found in directory" in text or "module applesmc not found" in text:
+        return ("the fan driver isn't there for the Linux that's running",
+                "Restarting the iMac usually fixes that.")
+    if "supported laptop not found" in text or "ret=-19" in text:
+        return "Linux doesn't recognise this iMac as a Mac", ""
+    if "ret=-6" in text:
+        return "another driver is using the fan chip's connection", ""
+    if re.search(r"\bfail|ret=-(5|110|16)\b|input/output error|timed out", text):
+        return "the iMac's fan chip (its SMC) isn't answering", SMC_RESET
+    if loaded:
+        return "the fan driver started but found no fans", SMC_RESET
+    return "the iMac's fan controller (applesmc) isn't there", ""
+
+
+def page_lines(st: dict | None, smc: Path | None, hwmon: Path = HWMON) -> list[str]:
+    """Settings -> Fan speeds: what the service is doing, what to do about it, what the kernel said, and each fan."""
+    lines = [describe_status(st)]
+    if st and st.get("advice"):
+        lines += ["", st["advice"]]
+    if st and st.get("kernel"):
+        lines += ["", "What Linux said:"] + [str(ln)[:110] for ln in st["kernel"][-4:]]
+    return lines + [""] + status(smc, hwmon, sensors=False).splitlines()
+
+
+def plain(line: str) -> str:
+    """A kernel message without its timestamp."""
+    return re.sub(r"^\[\s*[\d.]+\]\s*", "", line).strip()
 
 
 def kernel_says(word: str) -> list[str]:
@@ -202,8 +268,11 @@ def find_smc(smc: Path = SMC, hwmon: Path = HWMON) -> Path | None:
     if (smc / "fan1_input").exists():
         return smc
     with contextlib.suppress(OSError):
+        for d in sorted(smc.parent.glob("applesmc.*")):
+            if (d / "fan1_input").exists():
+                return d
         for d in sorted(hwmon.glob("hwmon*")):
-            if read_text(d / "name") == "applesmc":
+            if "applesmc" in (read_text(d / "name"), read_text(d / "device" / "name")):
                 for c in (d, d / "device"):
                     if (c / "fan1_input").exists():
                         return c
@@ -370,7 +439,7 @@ def describe_temps(temps: dict[str, float]) -> str:
 def status(smc: Path | None, hwmon: Path = HWMON, sensors: bool = True) -> str:
     lines = [f"Temperatures: {describe_temps(read_temps(hwmon)) or 'none found'}"]
     if smc is None:
-        return "\n".join(lines + ["No Apple fan controller (applesmc) found."])
+        return "\n".join(lines + ["Fans: not found (the applesmc driver isn't running)."])
     for f in find_fans(smc):
         who = "ReScreen" if read_int(f.file(smc, "manual")) else "the iMac"
         lines.append(f"Fan {f.n} ({f.label}): {read_int(f.file(smc, 'input'))} rpm, "
@@ -404,7 +473,7 @@ def readiness(smc: Path | None, temps: dict[str, float], block: Path) -> tuple[F
 
 def run(smc_path: Path = SMC, hwmon: Path = HWMON, conf: Path = CONF, *, sleep=time.sleep,
         clock=time.monotonic, checks: int | None = None, dmi: Path = DMI, block: Path = BLOCK,
-        load=load_driver, kernel=kernel_says) -> int:
+        load=load_driver, kernel=kernel_says, modules: Path = MODULES, ioports: Path = IOPORTS) -> int:
     """Watch and steer until stopped. `checks` limits the loop, for tests: each check of the
     temperatures counts, and so does each look for a missing driver or thermometer."""
     notify("READY=1")       # now: a service of Type=notify that ends before saying so counts as failed
@@ -412,7 +481,9 @@ def run(smc_path: Path = SMC, hwmon: Path = HWMON, conf: Path = CONF, *, sleep=t
     smc: Path | None = None
     ctl: Controller | None = None
     writer: FanWriter | None = None
-    tried: set[str] = set()                 # drivers already asked for
+    next_load: dict[str, float] = {}        # when to ask the kernel again for a missing driver
+    reported: dict[str, tuple] = {}         # what it said last time (logged when it changes)
+    smc_why, advice, said_lines = "", "", []    # why applesmc isn't there, what to do, the kernel's words
     waiting, shown = "", False              # what it's waiting for (logged once); the hardware logged
     owner, last_why, next_summary, n = None, "", clock(), 0
     try:
@@ -448,20 +519,38 @@ def run(smc_path: Path = SMC, hwmon: Path = HWMON, conf: Path = CONF, *, sleep=t
                 else:
                     if not early:
                         want = "applesmc" if smc is None else "drivetemp"
-                        if want not in tried:
-                            tried.add(want)
-                            why = load(want)
-                            log(f"Asked the kernel to load the {want} driver: " + (why or "done") + ".")
-                            for line in kernel(want[:8]):
-                                log("  kernel: " + line)
+                        if clock() >= next_load.get(want, 0.0):
+                            # Ask again: unloaded first if it's there without its files, so it starts afresh.
+                            fresh = (modules / want).exists()
+                            said = load(want, fresh)
+                            next_load[want] = clock() + RELOAD_SECONDS
+                            lines = kernel(want[:8])
+                            if want == "applesmc":
+                                smc_why, advice = explain_smc(said, lines, (modules / want).exists(), port_user(ioports))
+                                said_lines = [plain(ln) for ln in lines[-3:]] + ([said] if said else [])
+                            if reported.get(want) != (said, tuple(lines[-3:])):
+                                reported[want] = (said, tuple(lines[-3:]))
+                                log(f"Asked the kernel to {'reload' if fresh else 'load'} the {want} driver: "
+                                    + (said or "done") + ".")
+                                for line in lines:
+                                    log("  kernel: " + line)
+                                if want == "applesmc" and port_user(ioports):
+                                    log(f"  The fan chip's ports are held by: {port_user(ioports)}")
                             notify("WATCHDOG=1")
                             sleep(2)            # and look again at once
                             continue
+                        if smc is None and smc_why:
+                            note = smc_why
                         if note != waiting:
                             log(f"The iMac runs its fans by itself for now, because {note}. "
                                 f"ReScreen looks again every {RETRY_SECONDS} seconds.")
                             waiting = note
-                    set_status("waiting", "ReScreen's fan control is starting" if early else note)
+                    if early:
+                        set_status("waiting", "ReScreen's fan control is starting")
+                    elif smc is None:
+                        set_status("waiting", note, advice=advice, kernel=said_lines)
+                    else:
+                        set_status("waiting", note)
                     notify("WATCHDOG=1")
                     if checks is None or n < checks:
                         sleep(2 if early else RETRY_SECONDS)

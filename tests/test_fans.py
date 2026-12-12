@@ -29,6 +29,12 @@ class Imac:
         self.block = root / "block"
         self.loaded: list[str] = []
         self.on_load = None
+        self.said = ""                                               # what modprobe says
+        self.kernel_lines = lambda word: [f"[    4.2] {word}: probe of {word}.768 failed with error -5"]
+        self.modules = root / "modules"                              # /sys/module: the loaded drivers
+        self.modules.mkdir()
+        self.ioports = root / "ioports"
+        self.ioports.write_text("0000-0cf7 : PCI Bus 0000:00\n  0060-0060 : keyboard\n  0300-031f : pnp 00:05\n")
         self.dmi.mkdir()
         (self.dmi / "sys_vendor").write_text("Apple Inc.\n")
         (self.dmi / "product_name").write_text("iMac12,1\n")
@@ -73,16 +79,16 @@ class Imac:
                 if each:
                     each(len(seen))
             now[0] += s
-        def load(name):
-            self.loaded.append(name)
+        def load(name, fresh=False):
+            self.loaded.append(name + (" afresh" if fresh else ""))
             if self.on_load:
                 self.on_load(name)
-            return ""
+            return self.said
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = fans.run(self.smc, self.hwmon, self.conf, sleep=sleep, clock=lambda: now[0], checks=checks,
-                            dmi=self.dmi, block=self.block, load=load,
-                            kernel=lambda word: [f"[    4.2] {word}: probe of {word}.768 failed with error -5"])
+                            dmi=self.dmi, block=self.block, load=load, kernel=lambda word: self.kernel_lines(word),
+                            modules=self.modules, ioports=self.ioports)
         return code, seen, out.getvalue()
 
     def add_drivetemp(self, value=40) -> None:
@@ -270,10 +276,45 @@ class Service(Base):
     def test_waits_for_a_missing_fan_driver(self):
         m = self.imac()
         m.smc.rename(m.root / "hidden")
+        m.kernel_lines = lambda word: ["[    3.9] applesmc: send_byte(0x10, 0x0300) fail: 0x40",
+                                       "[    3.9] applesmc: driver init failed (ret=-5)!"]
+        m.said = "modprobe: ERROR: could not insert 'applesmc': Input/output error"
         code, seen, out = m.run(40)
         self.assertEqual((code, seen), (0, []))
-        self.assertIn("the iMac's fan controller (applesmc) isn't there", out)
-        self.assertIn("looks again every 30 seconds", fans.describe_status(fans.read_status()))
+        self.assertIn("because the iMac's fan chip (its SMC) isn't answering", out)
+        st = fans.read_status()
+        self.assertIn("ReScreen keeps trying", fans.describe_status(st))
+        self.assertEqual(st["advice"], fans.SMC_RESET)                   # what to do, on the screen
+        self.assertEqual(st["kernel"], ["applesmc: send_byte(0x10, 0x0300) fail: 0x40",
+                                        "applesmc: driver init failed (ret=-5)!",
+                                        "modprobe: ERROR: could not insert 'applesmc': Input/output error"])
+        lines = fans.page_lines(st, None, m.hwmon)
+        self.assertIn("unplug its power cord", " ".join(lines))
+        self.assertIn("What Linux said:", lines)
+        self.assertIn("Fans: not found (the applesmc driver isn't running).", lines)
+
+    def test_asks_for_the_driver_again_later(self):
+        m = self.imac()
+        m.smc.rename(m.root / "hidden")
+        (m.modules / "applesmc").mkdir()                                 # loaded, but without its files
+        code, seen, out = m.run(45)
+        self.assertEqual(m.loaded, ["applesmc afresh", "applesmc afresh"])   # every 5 minutes, unloaded first
+        self.assertEqual(out.count("Asked the kernel"), 1)              # the same answer isn't logged again
+
+    def test_why_the_fan_driver_is_missing(self):
+        e = fans.explain_smc
+        self.assertEqual(e("", ["applesmc: driver init failed (ret=-5)!"], False, "")[1], fans.SMC_RESET)
+        self.assertIn("isn't there for the Linux that's running",
+                      e("modprobe: FATAL: Module applesmc not found in directory /lib/modules/6.12", [], False, "")[0])
+        self.assertIn("doesn't recognise", e("", ["applesmc: supported laptop not found!"], False, "")[0])
+        self.assertIn("another driver (it87)", e("", [], False, "it87")[0])
+        self.assertIn("found no fans", e("", [], True, "")[0])
+        self.assertIn("isn't there", e("", [], False, "")[0])
+        ports = self.root / "ioports"
+        ports.write_text("0000-0cf7 : PCI Bus 0000:00\n  0300-031f : pnp 00:05\n    0300-031f : applesmc\n")
+        self.assertEqual(fans.port_user(ports), "applesmc")
+        ports.write_text("0000-0cf7 : PCI Bus 0000:00\n  0290-029f : pnp 00:05\n")
+        self.assertEqual(fans.port_user(ports), "")
 
     def test_leaves_the_fans_alone_without_a_drive_fan(self):
         m = self.imac(labels=("ODD", "CPU"))

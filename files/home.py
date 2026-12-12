@@ -2977,11 +2977,7 @@ class App:
                      "Temperatures: drive 38 \u00b0C, processor 45 \u00b0C, graphics chip 60 \u00b0C",
                      "Fan 1 (ODD): 1200 rpm", "Fan 2 (HDD): 1100 rpm, controlled by ReScreen", "Fan 3 (CPU): 940 rpm"]
         else:
-            smc = fans.find_smc()
-            lines = [fans.describe_status(fans.read_status()), ""]
-            lines += fans.status(smc, sensors=False).splitlines()
-            if smc is None:
-                lines += ["", "If this stays, the fan log helps: /var/log/rescreen-fans.log"]
+            lines = fans.page_lines(fans.read_status(), fans.find_smc())
         self.open(message("Fans", lines, icon="settings"))
 
     def dvd_info(self) -> DvdInfo | None:

@@ -1,5 +1,18 @@
 # Changes
 
+## 3.2 (12 December 2026)
+
+- **Fans: why the fan driver won't start, on the screen.** On the friend's iMac, 3.1's Settings showed
+  *Fan speeds: Not found*: the kernel's fan driver (`applesmc`) isn't running, so nothing can steer
+  the fans. `fans.py` now works out why from what `modprobe` and the kernel say (the SMC not
+  answering, the driver missing for the running kernel, the iMac not recognised as a Mac, or another
+  driver on the SMC's ports in `/proc/ioports`) and puts that, what to do about it, and the kernel's
+  own words on the *Fan speeds* page (through `/run/rescreen-fans.status`). When the SMC doesn't
+  answer, the page explains how to reset it. It asks for the driver again every 5 minutes instead of
+  once, unloading it first if it's loaded without its files, and logs the answer only when it
+  changes. `find_smc` also looks under any `applesmc.*` platform device and a hwmon device's
+  `device/name`.
+
 ## 3.1 (11 December 2026)
 
 From the third bug list.
